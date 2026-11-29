@@ -723,6 +723,72 @@ export default function App() {
   const [tabHistory, setTabHistory] = useState<AppNavTab[]>(() => [activeTab]);
   const [activeSubject, setActiveSubject] = useState<AcademicSubject>('Pharmacology');
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [netlifyClearanceActive, setNetlifyClearanceActive] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const host = window.location.hostname.toLowerCase();
+    return host.endsWith('.netlify.app') || host.endsWith('.netlify.live');
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    const host = window.location.hostname.toLowerCase();
+    const isNetlifyHost = host.endsWith('.netlify.app') || host.endsWith('.netlify.live');
+
+    const findExternalNetlifyBadge = (): Element | null => {
+      const children = Array.from(document.body.children);
+      for (const el of children) {
+        if (el.id === 'root') continue;
+        const tag = el.tagName.toLowerCase();
+        if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'link') continue;
+        const style = window.getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') continue;
+        const idAndClass = `${el.id || ''} ${typeof el.className === 'string' ? el.className : ''}`.toLowerCase();
+        const hasNetlifyHref = Boolean(el.querySelector?.('a[href*="netlify"]'));
+        const textLower = (el.textContent || '').toLowerCase();
+        const rect = el.getBoundingClientRect();
+        const isBottomRightOverlay =
+          style.position === 'fixed' &&
+          rect.width > 40 &&
+          rect.height > 16 &&
+          rect.height < 120 &&
+          rect.bottom >= window.innerHeight - 90 &&
+          rect.right >= window.innerWidth - 90;
+
+        if (
+          tag.includes('netlify') ||
+          idAndClass.includes('netlify') ||
+          hasNetlifyHref ||
+          textLower.includes('powered by netlify') ||
+          isBottomRightOverlay
+        ) {
+          if (rect.height > 0 || Boolean((el as HTMLElement).shadowRoot) || el.children.length > 0) {
+            return el;
+          }
+        }
+      }
+      return null;
+    };
+
+    let sawInjectedBadge = false;
+    const syncClearance = () => {
+      const badgeEl = findExternalNetlifyBadge();
+      if (badgeEl) {
+        sawInjectedBadge = true;
+        setNetlifyClearanceActive(true);
+      } else if (sawInjectedBadge) {
+        setNetlifyClearanceActive(false);
+      } else {
+        setNetlifyClearanceActive(isNetlifyHost);
+      }
+    };
+
+    syncClearance();
+    const observer = new MutationObserver(() => {
+      syncClearance();
+    });
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true });
+    return () => observer.disconnect();
+  }, []);
 
   // Accurate wall-clock study session tracker (persists across navigation & breaks)
   const [activeStudySession, setActiveStudySession] = useState<ActiveStudySession | null>(null);
@@ -3499,7 +3565,11 @@ export default function App() {
         )}
 
         {/* Main Workspace Container */}
-        <main className="flex-1 w-full max-w-[1220px] mx-auto px-3.5 sm:px-6 py-4 sm:py-6 pb-20 lg:pb-8">
+        <main
+          className={`flex-1 w-full max-w-[1220px] mx-auto px-3.5 sm:px-6 py-4 sm:py-6 ${
+            netlifyClearanceActive ? 'pb-36 lg:pb-8' : 'pb-20 lg:pb-8'
+          }`}
+        >
           <Suspense fallback={<TabLoadingFallback />}>
             {activeTab === 'dashboard' && (
               <DashboardAndTasksView
@@ -3629,7 +3699,11 @@ export default function App() {
         {/* Mobile Bottom Navigation Bar (< lg) */}
         <nav
           aria-label="Mobile Bottom Navigation"
-          className={`lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#0D172B]/95 backdrop-blur-md border-t border-[#E2E8F0] dark:border-[#1E2E4D] px-1.5 py-1 grid ${mobileNavColsClass} gap-1`}
+          className={`lg:hidden fixed z-30 bg-white/95 dark:bg-[#0D172B]/95 backdrop-blur-md border-[#E2E8F0] dark:border-[#1E2E4D] px-1.5 py-1 grid ${mobileNavColsClass} gap-1 transition-all duration-200 ${
+            netlifyClearanceActive
+              ? 'bottom-[58px] inset-x-2.5 rounded-2xl border shadow-lg'
+              : 'bottom-0 inset-x-0 border-t pb-safe'
+          }`}
         >
           {navItems.map((item) => {
             const isActive = activeTab === item.key;
@@ -3638,7 +3712,7 @@ export default function App() {
                 key={item.key}
                 type="button"
                 onClick={() => navigateToTab(item.key)}
-                className={`min-h-[46px] rounded-[9px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition-colors px-1 ${
+                className={`min-h-[44px] rounded-[9px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition-colors px-1 ${
                   isActive
                     ? 'bg-[#079B62] text-white shadow-xs'
                     : 'text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#13203C] hover:text-[#10234B] dark:hover:text-white'

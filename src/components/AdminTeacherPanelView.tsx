@@ -1770,6 +1770,11 @@ export const AdminTeacherPanelView: React.FC<AdminTeacherPanelViewProps> = ({
             <div className="text-[11px] font-mono text-[#10234B] dark:text-slate-300 bg-[#F8FAFC] dark:bg-[#13203C] border border-[#E2E8F0] dark:border-[#1E2E4D] rounded-[8px] px-3 py-1.5 truncate">
               {liveAppOrigin || 'https://your-site.netlify.app'}
             </div>
+            <p className="text-[11px] leading-relaxed text-[#64748B] dark:text-slate-400">
+              {isSo
+                ? 'Fiiro gaar ah (Netlify Free): Netlify waxay si toos ah geeska hoose ugu dartaa calaamadda "Powered by Netlify"—navigation-ka moobilku si otomaatig ah ayuu uga sarreeyaa calaamaddaas, booqde kasta wuu qarin karaa (guji calaamadda → Hide this badge), ama waxaad ku daabici kartaa Vercel (oo hore u diyaarsan) si aanay wax calaamad ah u jirin.'
+                : 'Note (Netlify Free): Netlify injects the "Powered by Netlify" badge on free sites—mobile bottom navigation automatically clears it, visitors can click the badge → "Hide this badge", or you can deploy to Vercel (already configured) for zero badges.'}
+            </p>
           </div>
 
           <div className="lg:col-span-5 flex flex-col sm:flex-row lg:flex-col gap-2">
