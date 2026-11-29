@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   getRedirectResult,
   onAuthStateChanged,
@@ -22,6 +22,7 @@ import {
 } from 'firebase/firestore';
 import {
   ArrowLeft,
+  Ban,
   BellRing,
   BookOpen,
   Bot,
@@ -31,6 +32,7 @@ import {
   GraduationCap,
   Languages,
   Layers,
+  Loader2,
   LogOut,
   Moon,
   Pause,
@@ -39,21 +41,22 @@ import {
   Square,
   Sun,
   WifiOff,
+  Wrench,
 } from 'lucide-react';
-import { AdminTeacherPanelView } from './components/AdminTeacherPanelView';
 import { HilaacLogo, SubjectEmblemSvg } from './components/ClinicalSvgs';
-import { CommunityAndTutorView } from './components/CommunityAndTutorView';
 import { DashboardAndTasksView } from './components/DashboardAndTasksView';
-import { FlashcardsView } from './components/FlashcardsView';
 import { LoginView } from './components/LoginView';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { ReaderAndBooksView } from './components/ReaderAndBooksView';
 import { StudySessionSummaryModal } from './components/StudySessionSummaryModal';
-import { SubjectModulesView } from './components/SubjectModulesView';
-import { AdminProfileModal, StudentProfileModal } from './components/UiPrimitives';
+import {
+  AdminProfileModal,
+  computeSessionElapsedSeconds,
+  LiveElapsedClock,
+  StudentProfileModal,
+  TabLoadingFallback,
+} from './components/UiPrimitives';
 import {
   defaultFlashcards,
-  healthBooks,
   seedLeaderboard,
   seedStudyGroups,
 } from './data/academicData';
@@ -66,7 +69,13 @@ import {
   testFirestoreConnection,
 } from './firebase';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
-import { deletePdfBinary, savePdfBinary } from './utils/pdfStorage';
+import {
+  deleteBookCover,
+  deletePdfBinary,
+  loadBookCover,
+  saveBookCover,
+  savePdfBinary,
+} from './utils/pdfStorage';
 import type {
   AcademicSubject,
   ActiveStudySession,
@@ -74,6 +83,7 @@ import type {
   Announcement,
   AppLanguage,
   AppNavTab,
+  AppPlatformConfig,
   BookCoverColor,
   CompletedStudySessionSummary,
   FlashcardItem,
@@ -91,15 +101,153 @@ import type {
   UserRole,
 } from './types';
 
+const loadAdminPanelView = () =>
+  import('./components/AdminTeacherPanelView').then((m) => ({
+    default: m.AdminTeacherPanelView,
+  }));
+const loadCommunityAndTutorView = () =>
+  import('./components/CommunityAndTutorView').then((m) => ({
+    default: m.CommunityAndTutorView,
+  }));
+const loadFlashcardsView = () =>
+  import('./components/FlashcardsView').then((m) => ({
+    default: m.FlashcardsView,
+  }));
+const loadReaderAndBooksView = () =>
+  import('./components/ReaderAndBooksView').then((m) => ({
+    default: m.ReaderAndBooksView,
+  }));
+const loadSubjectModulesView = () =>
+  import('./components/SubjectModulesView').then((m) => ({
+    default: m.SubjectModulesView,
+  }));
+
+const AdminTeacherPanelView = lazy(loadAdminPanelView);
+const CommunityAndTutorView = lazy(loadCommunityAndTutorView);
+const FlashcardsView = lazy(loadFlashcardsView);
+const ReaderAndBooksView = lazy(loadReaderAndBooksView);
+const SubjectModulesView = lazy(loadSubjectModulesView);
+
 const ADMIN_EMAIL = 'aadamali989@gmail.com';
 const ADMIN_META_KEY = 'hilaac_admin_profile_meta_v1';
+const APP_CONFIG_STORAGE_KEY = 'hilaac_app_config_v1';
 const STUDY_SESSION_PREFIX = 'hilaac_study_session_v1_';
 const OFFLINE_USER_PREFIX = 'hilaac_offline_state_v2_';
+const LAST_CLOUD_UID_KEY = 'hilaac_last_cloud_uid_v1';
+const CLOUD_CACHE_PREFIX = 'hilaac_cloud_cache_v1_';
 const LOCAL_ACCOUNTS_KEY = 'hilaac_local_accounts_v1';
 const LOCAL_REG_ALERTS_KEY = 'hilaac_reg_alerts_v1';
 const DEVICE_BOOKS_KEY = 'hilaac_device_books_v1';
 const THEME_STORAGE_KEY = 'hilaac_theme_dark';
 const LANG_STORAGE_KEY = 'hilaac_ui_lang_v1';
+
+const DEFAULT_APP_CONFIG: AppPlatformConfig = {
+  id: 'global',
+  appName: 'Hilaac Health Center',
+  globalBannerText: '',
+  globalBannerType: 'info',
+  maintenanceMode: false,
+  allowNewRegistrations: true,
+  enableAiTutor: true,
+  enableCommunity: true,
+  enableFlashcards: true,
+  enableBookUploads: true,
+  defaultLanguage: 'en',
+};
+
+interface CachedCloudWorkspace {
+  profile: UserProfile;
+  tasks: TaskItem[];
+  studyLogs: StudyLog[];
+  annotations: ReaderAnnotation[];
+  flashcards: FlashcardItem[];
+  studyGroups: StudyGroup[];
+  leaderboard: LeaderboardEntry[];
+  announcements: Announcement[];
+  cloudBooks: HealthBook[];
+}
+
+function loadCachedCloudWorkspace(): CachedCloudWorkspace | null {
+  try {
+    const uid = localStorage.getItem(LAST_CLOUD_UID_KEY);
+    if (!uid) return null;
+    const raw = localStorage.getItem(`${CLOUD_CACHE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedCloudWorkspace>;
+    if (!parsed.profile || !parsed.profile.uid) return null;
+    return {
+      profile: { ...parsed.profile, isCloudSynced: true },
+      tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
+      studyLogs: Array.isArray(parsed.studyLogs) ? parsed.studyLogs : [],
+      annotations: Array.isArray(parsed.annotations) ? parsed.annotations : [],
+      flashcards:
+        Array.isArray(parsed.flashcards) && parsed.flashcards.length > 0
+          ? parsed.flashcards
+          : defaultFlashcards.map((c) => ({ ...c, userId: parsed.profile!.uid })),
+      studyGroups:
+        Array.isArray(parsed.studyGroups) && parsed.studyGroups.length > 0
+          ? parsed.studyGroups
+          : seedStudyGroups,
+      leaderboard:
+        Array.isArray(parsed.leaderboard) && parsed.leaderboard.length > 0
+          ? parsed.leaderboard
+          : seedLeaderboard,
+      announcements: Array.isArray(parsed.announcements) ? parsed.announcements : [],
+      cloudBooks: Array.isArray(parsed.cloudBooks) ? parsed.cloudBooks : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function clearCachedCloudWorkspace(uid?: string) {
+  try {
+    const targetUid = uid || localStorage.getItem(LAST_CLOUD_UID_KEY);
+    localStorage.removeItem(LAST_CLOUD_UID_KEY);
+    if (targetUid) {
+      localStorage.removeItem(`${CLOUD_CACHE_PREFIX}${targetUid}`);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadCachedAppConfig(): AppPlatformConfig {
+  try {
+    const raw = localStorage.getItem(APP_CONFIG_STORAGE_KEY);
+    if (!raw) return DEFAULT_APP_CONFIG;
+    const parsed = JSON.parse(raw) as Partial<AppPlatformConfig>;
+    return {
+      id: 'global',
+      appName:
+        typeof parsed.appName === 'string' && parsed.appName.trim()
+          ? parsed.appName.trim()
+          : DEFAULT_APP_CONFIG.appName,
+      globalBannerText: typeof parsed.globalBannerText === 'string' ? parsed.globalBannerText : '',
+      globalBannerType:
+        parsed.globalBannerType === 'warning' || parsed.globalBannerType === 'success'
+          ? parsed.globalBannerType
+          : 'info',
+      maintenanceMode: Boolean(parsed.maintenanceMode),
+      allowNewRegistrations: parsed.allowNewRegistrations !== false,
+      enableAiTutor: parsed.enableAiTutor !== false,
+      enableCommunity: parsed.enableCommunity !== false,
+      enableFlashcards: parsed.enableFlashcards !== false,
+      enableBookUploads: parsed.enableBookUploads !== false,
+      defaultLanguage: parsed.defaultLanguage === 'so' ? 'so' : 'en',
+    };
+  } catch {
+    return DEFAULT_APP_CONFIG;
+  }
+}
+
+function saveCachedAppConfig(cfg: AppPlatformConfig) {
+  try {
+    localStorage.setItem(APP_CONFIG_STORAGE_KEY, JSON.stringify(cfg));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 const DEFAULT_ADMIN_META: AdminOwnerMeta = {
   adminTitle: 'Platform Administrator',
@@ -142,6 +290,7 @@ interface LocalAccountRecord {
   displayName: string;
   username: string;
   createdAtMs: number;
+  suspended?: boolean;
 }
 
 async function hashCredential(usernameKey: string, password: string): Promise<string> {
@@ -239,10 +388,12 @@ function saveDeviceBooks(books: HealthBook[]) {
     const serializable = books.map((b) => ({
       ...b,
       pdfUrl: b.pdfUrl && !b.pdfUrl.startsWith('blob:') ? b.pdfUrl : undefined,
+      coverImage:
+        b.coverImage && b.coverImage.length <= 75_000 ? b.coverImage : undefined,
     }));
     localStorage.setItem(DEVICE_BOOKS_KEY, JSON.stringify(serializable));
   } catch {
-    // ignore storage quota errors
+    // ignore storage quota errors; IndexedDB still holds coverImage and PDF bytes
   }
 }
 
@@ -403,9 +554,12 @@ export default function App() {
     }
   }, [isDark]);
 
+  // Returning-user stale-while-revalidate cache for instant startup
+  const [initialCloudCache] = useState<CachedCloudWorkspace | null>(loadCachedCloudWorkspace);
+
   // Auth & mode state
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
+  const [authReady, setAuthReady] = useState<boolean>(() => Boolean(initialCloudCache));
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [accountsVersion, setAccountsVersion] = useState(0);
@@ -414,23 +568,114 @@ export default function App() {
     displayName?: string;
   } | null>(null);
 
-  // Domain state (starts unauthenticated so first-time users MUST register)
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [tasks, setTasks] = useState<TaskItem[]>([]);
-  const [studyLogs, setStudyLogs] = useState<StudyLog[]>([]);
-  const [annotations, setAnnotations] = useState<ReaderAnnotation[]>([]);
+  // Domain state (starts unauthenticated unless cached cloud session exists)
+  const [profile, setProfile] = useState<UserProfile | null>(() => initialCloudCache?.profile ?? null);
+  const [tasks, setTasks] = useState<TaskItem[]>(() => initialCloudCache?.tasks ?? []);
+  const [studyLogs, setStudyLogs] = useState<StudyLog[]>(() => initialCloudCache?.studyLogs ?? []);
+  const [annotations, setAnnotations] = useState<ReaderAnnotation[]>(() => initialCloudCache?.annotations ?? []);
   const [flashcards, setFlashcards] = useState<FlashcardItem[]>(() =>
-    defaultFlashcards.map((c) => ({ ...c, userId: 'local-user' }))
+    initialCloudCache?.flashcards ?? defaultFlashcards.map((c) => ({ ...c, userId: 'local-user' }))
   );
-  const [studyGroups, setStudyGroups] = useState<StudyGroup[]>(seedStudyGroups);
+  const [studyGroups, setStudyGroups] = useState<StudyGroup[]>(
+    () => initialCloudCache?.studyGroups ?? seedStudyGroups
+  );
   const [activeGroupId, setActiveGroupId] = useState<string>(seedStudyGroups[0].id);
   const [groupPosts, setGroupPosts] = useState<StudyGroupPost[]>([]);
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>(seedLeaderboard);
-  const [announcements, setAnnouncements] = useState<Announcement[]>(createDefaultAnnouncements);
-  const [cloudBooks, setCloudBooks] = useState<HealthBook[]>([]);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>(
+    () => initialCloudCache?.leaderboard ?? seedLeaderboard
+  );
+  const [announcements, setAnnouncements] = useState<Announcement[]>(
+    () => initialCloudCache?.announcements ?? createDefaultAnnouncements()
+  );
+  const [cloudBooks, setCloudBooks] = useState<HealthBook[]>(() => initialCloudCache?.cloudBooks ?? []);
   const [deviceBooks, setDeviceBooks] = useState<HealthBook[]>(loadDeviceBooks);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [adminMeta, setAdminMeta] = useState<AdminOwnerMeta>(loadAdminMeta);
+  const [appConfig, setAppConfig] = useState<AppPlatformConfig>(loadCachedAppConfig);
+  const appConfigRef = useRef<AppPlatformConfig>(appConfig);
+  const profileRef = useRef<UserProfile | null>(profile);
+  const languageRef = useRef<AppLanguage>(language);
+  useEffect(() => {
+    appConfigRef.current = appConfig;
+  }, [appConfig]);
+  useEffect(() => {
+    profileRef.current = profile;
+  }, [profile]);
+  useEffect(() => {
+    languageRef.current = language;
+  }, [language]);
+
+  // Hydrate large cover images saved in IndexedDB so covers never disappear after refresh
+  useEffect(() => {
+    let cancelled = false;
+    async function hydrateCovers() {
+      const missingCoverBooks = deviceBooks.filter((b) => !b.coverImage);
+      if (missingCoverBooks.length === 0) return;
+      const loadedPairs = await Promise.all(
+        missingCoverBooks.map(async (b) => ({
+          id: b.id,
+          cover: await loadBookCover(b.id),
+        }))
+      );
+      if (cancelled) return;
+      const byId = new Map<string, string>();
+      loadedPairs.forEach((p) => {
+        if (p.cover) byId.set(p.id, p.cover);
+      });
+      if (byId.size > 0) {
+        setDeviceBooks((prev) =>
+          prev.map((b) => (byId.has(b.id) && !b.coverImage ? { ...b, coverImage: byId.get(b.id) } : b))
+        );
+      }
+    }
+    void hydrateCovers();
+    return () => {
+      cancelled = true;
+    };
+  }, [deviceBooks.length]);
+
+  // Real-time Global App Config listener (public read)
+  useEffect(() => {
+    const unsub = onSnapshot(
+      doc(db, 'appConfig', 'global'),
+      (snap) => {
+        if (!snap.exists()) return;
+        const d = snap.data();
+        const nextCfg: AppPlatformConfig = {
+          id: 'global',
+          appName:
+            typeof d.appName === 'string' && d.appName.trim()
+              ? d.appName.trim()
+              : DEFAULT_APP_CONFIG.appName,
+          globalBannerText: typeof d.globalBannerText === 'string' ? d.globalBannerText : '',
+          globalBannerType:
+            d.globalBannerType === 'warning' || d.globalBannerType === 'success'
+              ? d.globalBannerType
+              : 'info',
+          maintenanceMode: Boolean(d.maintenanceMode),
+          allowNewRegistrations: d.allowNewRegistrations !== false,
+          enableAiTutor: d.enableAiTutor !== false,
+          enableCommunity: d.enableCommunity !== false,
+          enableFlashcards: d.enableFlashcards !== false,
+          enableBookUploads: d.enableBookUploads !== false,
+          defaultLanguage: d.defaultLanguage === 'so' ? 'so' : 'en',
+        };
+        setAppConfig(nextCfg);
+        saveCachedAppConfig(nextCfg);
+        try {
+          if (!localStorage.getItem(LANG_STORAGE_KEY)) {
+            setLanguage(nextCfg.defaultLanguage);
+          }
+        } catch {
+          // ignore
+        }
+      },
+      () => {
+        // Offline or rule-protected fallback uses cached config silently
+      }
+    );
+    return () => unsub();
+  }, []);
 
   // Registration notification alerts
   const [localRegistrationAlerts, setLocalRegistrationAlerts] = useState<RegistrationAlert[]>(
@@ -463,18 +708,24 @@ export default function App() {
         mergedCustom.set(b.id, b);
       }
     });
-    return [...Array.from(mergedCustom.values()), ...healthBooks];
+    return Array.from(mergedCustom.values());
   }, [deviceBooks, cloudBooks]);
 
-  // Navigation state with history stack for Back Arrow navigation
-  const [activeTab, setActiveTab] = useState<AppNavTab>('dashboard');
-  const [tabHistory, setTabHistory] = useState<AppNavTab[]>(['dashboard']);
+  // Navigation state with history stack for Back Arrow navigation & PWA shortcut deep links
+  const [activeTab, setActiveTab] = useState<AppNavTab>(() => {
+    if (typeof window === 'undefined') return 'dashboard';
+    const tabParam = new URLSearchParams(window.location.search).get('tab');
+    const allowed: AppNavTab[] = ['dashboard', 'modules', 'reader', 'flashcards', 'community'];
+    return tabParam && allowed.includes(tabParam as AppNavTab)
+      ? (tabParam as AppNavTab)
+      : 'dashboard';
+  });
+  const [tabHistory, setTabHistory] = useState<AppNavTab[]>(() => [activeTab]);
   const [activeSubject, setActiveSubject] = useState<AcademicSubject>('Pharmacology');
   const [showProfileModal, setShowProfileModal] = useState(false);
 
   // Accurate wall-clock study session tracker (persists across navigation & breaks)
   const [activeStudySession, setActiveStudySession] = useState<ActiveStudySession | null>(null);
-  const [timerNowMs, setTimerNowMs] = useState<number>(() => Date.now());
   const [pendingSessionSummary, setPendingSessionSummary] =
     useState<CompletedStudySessionSummary | null>(null);
 
@@ -505,7 +756,6 @@ export default function App() {
             totalPausedMs: Number(parsed.totalPausedMs || 0),
             lastPausedAtMs: parsed.lastPausedAtMs ?? null,
           });
-          setTimerNowMs(Date.now());
           return;
         }
       }
@@ -531,38 +781,10 @@ export default function App() {
     }
   }, [activeStudySession, profile?.uid]);
 
-  useEffect(() => {
-    if (!activeStudySession || activeStudySession.status !== 'running') return;
-    setTimerNowMs(Date.now());
-    const id = window.setInterval(() => {
-      setTimerNowMs(Date.now());
-    }, 500);
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        setTimerNowMs(Date.now());
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      window.clearInterval(id);
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
-  }, [activeStudySession]);
-
-  const sessionElapsedSeconds = useMemo(() => {
-    if (!activeStudySession) return 0;
-    const liveMs =
-      activeStudySession.status === 'running' && activeStudySession.lastStartedAtMs
-        ? Math.max(0, timerNowMs - activeStudySession.lastStartedAtMs)
-        : 0;
-    return Math.floor((activeStudySession.accumulatedMs + liveMs) / 1000);
-  }, [activeStudySession, timerNowMs]);
-
   const handleStartStudySession = useCallback(
     (subject: AcademicSubject, moduleTitle: string) => {
       const now = Date.now();
       setPendingSessionSummary(null);
-      setTimerNowMs(now);
       setActiveStudySession({
         status: 'running',
         subject,
@@ -580,7 +802,6 @@ export default function App() {
 
   const handlePauseStudySession = useCallback(() => {
     const now = Date.now();
-    setTimerNowMs(now);
     setActiveStudySession((prev) => {
       if (!prev || prev.status !== 'running') return prev;
       const deltaMs = prev.lastStartedAtMs ? Math.max(0, now - prev.lastStartedAtMs) : 0;
@@ -597,7 +818,6 @@ export default function App() {
 
   const handleResumeStudySession = useCallback(() => {
     const now = Date.now();
-    setTimerNowMs(now);
     setActiveStudySession((prev) => {
       if (!prev || prev.status !== 'paused') return prev;
       const pauseDeltaMs = prev.lastPausedAtMs ? Math.max(0, now - prev.lastPausedAtMs) : 0;
@@ -614,8 +834,8 @@ export default function App() {
   const handleFinishStudySession = useCallback(() => {
     if (!activeStudySession) return;
     const now = Date.now();
-    setTimerNowMs(now);
 
+    const activeSeconds = Math.max(1, computeSessionElapsedSeconds(activeStudySession, now));
     const extraActiveMs =
       activeStudySession.status === 'running' && activeStudySession.lastStartedAtMs
         ? Math.max(0, now - activeStudySession.lastStartedAtMs)
@@ -627,7 +847,6 @@ export default function App() {
 
     const finalAccumulatedMs = activeStudySession.accumulatedMs + extraActiveMs;
     const finalPausedMs = activeStudySession.totalPausedMs + extraPausedMs;
-    const activeSeconds = Math.max(1, Math.floor(finalAccumulatedMs / 1000));
     const pausedSeconds = Math.floor(finalPausedMs / 1000);
     const loggedMinutes = Math.max(1, Math.round(activeSeconds / 60));
 
@@ -705,6 +924,7 @@ export default function App() {
         totalTasks: isCurrent ? tasks.length : 0,
         sessionsCount: isCurrent ? studyLogs.length : 0,
         joinedAtMs: alertJoinedByUid.get(u.uid),
+        suspended: Boolean(u.suspended),
       });
     });
 
@@ -747,6 +967,7 @@ export default function App() {
         totalTasks: effectiveTasks.length,
         sessionsCount: effectiveLogs.length,
         joinedAtMs: acc.createdAtMs,
+        suspended: Boolean(acc.suspended || effectiveProfile?.suspended),
       });
     });
 
@@ -778,13 +999,18 @@ export default function App() {
     });
   }, [isAdminUser, allUsers, allRegistrationAlerts, accountsVersion, profile, tasks, studyLogs]);
 
-  // Keep non-admin users out of the Admin tab cleanly
+  // Keep non-admin users out of the Admin tab or disabled feature tabs cleanly
   useEffect(() => {
-    if (profile && !isAdminUser && activeTab === 'admin') {
+    if (!profile || isAdminUser) return;
+    if (
+      activeTab === 'admin' ||
+      (activeTab === 'flashcards' && !appConfig.enableFlashcards) ||
+      (activeTab === 'community' && !appConfig.enableAiTutor && !appConfig.enableCommunity)
+    ) {
       setActiveTab('dashboard');
       setTabHistory(['dashboard']);
     }
-  }, [profile, isAdminUser, activeTab]);
+  }, [profile, isAdminUser, activeTab, appConfig]);
 
   // Persist per-user offline snapshot whenever not in cloud mode
   useEffect(() => {
@@ -806,15 +1032,68 @@ export default function App() {
     }
   }, [profile, tasks, studyLogs, annotations, flashcards, studyGroups, groupPosts, announcements]);
 
-  // Listen to Firebase Auth state
+  // Persist cloud workspace snapshot in background for instant returning startup
   useEffect(() => {
-    testFirestoreConnection().catch(() => {});
+    if (!profile || !profile.isCloudSynced) return;
+    const timerId = window.setTimeout(() => {
+      try {
+        localStorage.setItem(LAST_CLOUD_UID_KEY, profile.uid);
+        const cachePayload: CachedCloudWorkspace = {
+          profile,
+          tasks,
+          studyLogs,
+          annotations,
+          flashcards,
+          studyGroups,
+          leaderboard,
+          announcements,
+          cloudBooks,
+        };
+        localStorage.setItem(`${CLOUD_CACHE_PREFIX}${profile.uid}`, JSON.stringify(cachePayload));
+      } catch {
+        // ignore storage quota errors
+      }
+    }, 450);
+    return () => window.clearTimeout(timerId);
+  }, [profile, tasks, studyLogs, annotations, flashcards, studyGroups, leaderboard, announcements, cloudBooks]);
+
+  // Background prefetch of lazy secondary tabs once workspace is ready
+  useEffect(() => {
+    if (!profile) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const prefetchAll = () => {
+      void loadSubjectModulesView();
+      void loadReaderAndBooksView();
+      void loadFlashcardsView();
+      void loadCommunityAndTutorView();
+      if (profile.role === 'admin' && profile.email.toLowerCase() === ADMIN_EMAIL) {
+        void loadAdminPanelView();
+      }
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const idleId = win.requestIdleCallback(prefetchAll, { timeout: 1200 });
+      return () => win.cancelIdleCallback?.(idleId);
+    }
+    const timerId = window.setTimeout(prefetchAll, 500);
+    return () => window.clearTimeout(timerId);
+  }, [profile?.uid, profile?.role]);
+
+  // Listen to Firebase Auth state (non-blocking)
+  useEffect(() => {
+    const probeTimerId = window.setTimeout(() => {
+      testFirestoreConnection().catch(() => {});
+    }, 1500);
+
     getRedirectResult(auth).catch((err) => {
       const code = (err as { code?: string })?.code || '';
+      const isSoNow = languageRef.current === 'so';
       if (code === 'auth/unauthorized-domain') {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
         setAuthError(
-          language === 'so'
+          isSoNow
             ? `Google Sign-In waxay u baahan tahay in domain-ka (${host}) lagu daro Firebase Console → Authentication → Settings → Authorized domains. Ama isticmaal Username & Password.`
             : `Google Sign-In requires adding "${host}" in Firebase Console → Authentication → Settings → Authorized domains. You can also sign in using Username & Password above.`
         );
@@ -823,27 +1102,57 @@ export default function App() {
       }
     });
 
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+      setAuthReady(true);
+
+      if (!user) {
+        clearCachedCloudWorkspace();
+        if (profileRef.current?.isCloudSynced) {
+          setProfile(null);
+          setTasks([]);
+          setStudyLogs([]);
+          setAnnotations([]);
+        }
+        return;
+      }
+
       try {
-        setFirebaseUser(user);
-        if (user) {
-          try {
-            const userRef = doc(db, 'users', user.uid);
-            const snap = await getDoc(userRef);
-            const pending = pendingRoleChoiceRef.current;
+        localStorage.setItem(LAST_CLOUD_UID_KEY, user.uid);
+      } catch {
+        // ignore storage errors
+      }
 
-            if (!snap.exists()) {
-              const isOwnerAdmin = user.email?.toLowerCase() === ADMIN_EMAIL;
-              const chosenRole: UserRole = isOwnerAdmin
-                ? 'admin'
-                : pending?.role === 'teacher'
-                ? 'teacher'
-                : 'student';
+      void (async () => {
+        try {
+          const userRef = doc(db, 'users', user.uid);
+          const snap = await getDoc(userRef);
+          const pending = pendingRoleChoiceRef.current;
 
-              const displayName = (pending?.displayName || user.displayName || 'Hilaac Learner').slice(0, 100);
-              const email = (user.email || 'learner@hilaac.edu').slice(0, 160);
+          if (!snap.exists()) {
+            const isOwnerAdmin = user.email?.toLowerCase() === ADMIN_EMAIL;
+            if (!isOwnerAdmin && !appConfigRef.current.allowNewRegistrations) {
+              pendingRoleChoiceRef.current = null;
+              setAuthError(
+                languageRef.current === 'so'
+                  ? 'Diiwaangelinta cusub hadda waa xiran tahay. Fadlan la xiriir maamulaha.'
+                  : 'New user registrations are currently paused by the administrator.'
+              );
+              await signOut(auth);
+              return;
+            }
+            const chosenRole: UserRole = isOwnerAdmin
+              ? 'admin'
+              : pending?.role === 'teacher'
+              ? 'teacher'
+              : 'student';
 
-              const payload: Record<string, unknown> = {
+            const displayName = (pending?.displayName || user.displayName || 'Hilaac Learner').slice(0, 100);
+            const email = (user.email || 'learner@hilaac.edu').slice(0, 160);
+            const alertId = makeSafeId('reg');
+
+            await Promise.all([
+              setDoc(userRef, {
                 uid: user.uid,
                 displayName,
                 email,
@@ -856,13 +1165,8 @@ export default function App() {
                 favoriteBooks: [],
                 createdAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
-              };
-
-              await setDoc(userRef, payload);
-
-              // Notify admin of every newly registered Google Cloud account
-              const alertId = makeSafeId('reg');
-              await setDoc(doc(db, 'registrationAlerts', alertId), {
+              }),
+              setDoc(doc(db, 'registrationAlerts', alertId), {
                 id: alertId,
                 userUid: user.uid,
                 displayName,
@@ -871,9 +1175,8 @@ export default function App() {
                 source: 'google',
                 read: false,
                 createdAt: serverTimestamp(),
-              });
-
-              await setDoc(doc(db, 'leaderboard', user.uid), {
+              }),
+              setDoc(doc(db, 'leaderboard', user.uid), {
                 uid: user.uid,
                 displayName,
                 role: chosenRole,
@@ -881,11 +1184,9 @@ export default function App() {
                 studyMinutes: 0,
                 streakDays: 1,
                 updatedAt: serverTimestamp(),
-              });
-
-              // Seed starter flashcards for new cloud user
-              for (const card of defaultFlashcards) {
-                await setDoc(doc(db, 'users', user.uid, 'flashcards', card.id), {
+              }),
+              ...defaultFlashcards.map((card) =>
+                setDoc(doc(db, 'users', user.uid, 'flashcards', card.id), {
                   id: card.id,
                   userId: user.uid,
                   subject: card.subject,
@@ -896,60 +1197,63 @@ export default function App() {
                   repetitions: card.repetitions,
                   nextReviewAt: card.nextReviewAt,
                   updatedAt: serverTimestamp(),
-                });
-              }
-            } else {
-              const data = snap.data();
-              const isOwnerAdmin = user.email?.toLowerCase() === ADMIN_EMAIL;
-              const currentRole = String(data.role || 'student');
-              const desiredRole: UserRole = isOwnerAdmin
-                ? 'admin'
-                : pending
-                ? pending.role === 'teacher'
-                  ? 'teacher'
-                  : 'student'
-                : currentRole === 'admin'
+                })
+              ),
+            ]);
+          } else {
+            const data = snap.data();
+            const isOwnerAdmin = user.email?.toLowerCase() === ADMIN_EMAIL;
+            const currentRole = String(data.role || 'student');
+            const desiredRole: UserRole = isOwnerAdmin
+              ? 'admin'
+              : pending
+              ? pending.role === 'teacher'
                 ? 'teacher'
-                : currentRole === 'teacher'
-                ? 'teacher'
-                : 'student';
+                : 'student'
+              : currentRole === 'admin'
+              ? 'teacher'
+              : currentRole === 'teacher'
+              ? 'teacher'
+              : 'student';
 
-              const needsRoleUpdate = desiredRole !== currentRole;
-              const needsNameUpdate = Boolean(pending?.displayName);
-              if (needsRoleUpdate || needsNameUpdate) {
-                const updatePayload: Record<string, unknown> = {
-                  role: desiredRole,
-                  updatedAt: serverTimestamp(),
-                };
-                if (pending?.displayName) {
-                  updatePayload.displayName = pending.displayName.slice(0, 100);
-                }
-                await updateDoc(userRef, updatePayload);
+            const needsRoleUpdate = desiredRole !== currentRole;
+            const needsNameUpdate = Boolean(pending?.displayName);
+            if (needsRoleUpdate || needsNameUpdate) {
+              const updatePayload: Record<string, unknown> = {
+                role: desiredRole,
+                updatedAt: serverTimestamp(),
+              };
+              if (pending?.displayName) {
+                updatePayload.displayName = pending.displayName.slice(0, 100);
               }
+              await updateDoc(userRef, updatePayload);
             }
-            pendingRoleChoiceRef.current = null;
-          } catch (err) {
-            console.error('Auth profile sync error:', err);
-            const rawMsg = err instanceof Error ? err.message : String(err);
-            setAuthError(
-              language === 'so'
-                ? `Xogta cloud-ka lama soo dejin karin hadda (${rawMsg}). Fadlan mar kale isku day ama isticmaal akoonka maxalliga ah.`
-                : `Unable to sync cloud profile right now (${rawMsg}). Please try again or use Username & Password.`
-            );
           }
+          pendingRoleChoiceRef.current = null;
+        } catch (err) {
+          console.error('Auth profile sync error:', err);
+          const rawMsg = err instanceof Error ? err.message : String(err);
+          const isSoNow = languageRef.current === 'so';
+          setAuthError(
+            isSoNow
+              ? `Xogta cloud-ka lama soo dejin karin hadda (${rawMsg}). Fadlan mar kale isku day ama isticmaal akoonka maxalliga ah.`
+              : `Unable to sync cloud profile right now (${rawMsg}). Please try again or use Username & Password.`
+          );
         }
-      } finally {
-        setAuthReady(true);
-      }
+      })();
     });
 
-    return () => unsubscribe();
+    return () => {
+      window.clearTimeout(probeTimerId);
+      unsubscribe();
+    };
   }, []);
 
   // Attach real-time Firestore listeners when signed in
   useEffect(() => {
     if (!firebaseUser) return;
     const uid = firebaseUser.uid;
+    const isAdminCloud = firebaseUser.email?.toLowerCase() === ADMIN_EMAIL;
     const unsubs: (() => void)[] = [];
 
     unsubs.push(
@@ -978,9 +1282,12 @@ export default function App() {
             downloadedModules: Array.isArray(d.downloadedModules) ? d.downloadedModules : [],
             favoriteBooks: Array.isArray(d.favoriteBooks) ? d.favoriteBooks : [],
             isCloudSynced: true,
+            suspended: Boolean(d.suspended),
           });
         },
-        (err) => handleFirestoreError(err, OperationType.GET, `users/${uid}`)
+        (err) => {
+          handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+        }
       )
     );
 
@@ -1006,7 +1313,9 @@ export default function App() {
           list.sort((a, b) => b.createdAtMs - a.createdAtMs);
           setTasks(list);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/tasks`)
+        (err) => {
+          handleFirestoreError(err, OperationType.LIST, `users/${uid}/tasks`);
+        }
       )
     );
 
@@ -1030,7 +1339,9 @@ export default function App() {
           list.sort((a, b) => b.createdAtMs - a.createdAtMs);
           setStudyLogs(list);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/studyLogs`)
+        (err) => {
+          handleFirestoreError(err, OperationType.LIST, `users/${uid}/studyLogs`);
+        }
       )
     );
 
@@ -1054,7 +1365,9 @@ export default function App() {
           list.sort((a, b) => b.createdAtMs - a.createdAtMs);
           setAnnotations(list);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/annotations`)
+        (err) => {
+          handleFirestoreError(err, OperationType.LIST, `users/${uid}/annotations`);
+        }
       )
     );
 
@@ -1078,7 +1391,9 @@ export default function App() {
           });
           setFlashcards(list);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/flashcards`)
+        (err) => {
+          handleFirestoreError(err, OperationType.LIST, `users/${uid}/flashcards`);
+        }
       )
     );
 
@@ -1103,7 +1418,9 @@ export default function App() {
           cloudGroups.forEach((g) => merged.set(g.id, g));
           setStudyGroups(Array.from(merged.values()));
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'studyGroups')
+        (err) => {
+          handleFirestoreError(err, OperationType.LIST, 'studyGroups');
+        }
       )
     );
 
@@ -1127,7 +1444,9 @@ export default function App() {
           cloudEntries.forEach((e) => merged.set(e.uid, e));
           setLeaderboard(Array.from(merged.values()));
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'leaderboard')
+        (err) => {
+          handleFirestoreError(err, OperationType.LIST, 'leaderboard');
+        }
       )
     );
 
@@ -1151,7 +1470,9 @@ export default function App() {
           list.sort((a, b) => b.createdAtMs - a.createdAtMs);
           setAnnouncements(list);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'announcements')
+        (err) => {
+          handleFirestoreError(err, OperationType.LIST, 'announcements');
+        }
       )
     );
 
@@ -1186,11 +1507,13 @@ export default function App() {
           list.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
           setCloudBooks(list);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'books')
+        (err) => {
+          handleFirestoreError(err, OperationType.LIST, 'books');
+        }
       )
     );
 
-    if (firebaseUser.email?.toLowerCase() === ADMIN_EMAIL) {
+    if (isAdminCloud) {
       unsubs.push(
         onSnapshot(
           collection(db, 'users'),
@@ -1217,11 +1540,14 @@ export default function App() {
                 downloadedModules: Array.isArray(d.downloadedModules) ? d.downloadedModules : [],
                 favoriteBooks: Array.isArray(d.favoriteBooks) ? d.favoriteBooks : [],
                 isCloudSynced: true,
+                suspended: Boolean(d.suspended),
               };
             });
             setAllUsers(list);
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+          (err) => {
+            handleFirestoreError(err, OperationType.LIST, 'users');
+          }
         )
       );
 
@@ -1248,7 +1574,9 @@ export default function App() {
             list.sort((a, b) => b.createdAtMs - a.createdAtMs);
             setCloudRegistrationAlerts(list);
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'registrationAlerts')
+          (err) => {
+            handleFirestoreError(err, OperationType.LIST, 'registrationAlerts');
+          }
         )
       );
     }
@@ -1287,7 +1615,9 @@ export default function App() {
           ...list,
         ]);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, `studyGroups/${activeGroupId}/posts`)
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, `studyGroups/${activeGroupId}/posts`);
+      }
     );
     return () => unsub();
   }, [firebaseUser, activeGroupId]);
@@ -1514,6 +1844,11 @@ export default function App() {
     if (accounts[key]) {
       return 'This username is already registered. Please switch to Sign In or pick another username.';
     }
+    if (!appConfigRef.current.allowNewRegistrations) {
+      return language === 'so'
+        ? 'Diiwaangelinta cusub hadda waa xiran tahay. Fadlan la xiriir maamulaha.'
+        : 'New registrations are currently paused by the administrator.';
+    }
     if (input.role === 'admin') {
       return language === 'so'
         ? 'Maamulka Admin waxaa leh hal qof oo keliya. Fadlan iska diiwaangeli Arday ama Macallin.'
@@ -1625,6 +1960,11 @@ export default function App() {
     if (existing.passwordHash !== passwordHash) {
       return 'Incorrect password for this account.';
     }
+    if (existing.suspended) {
+      return language === 'so'
+        ? 'Akoonkan waxaa xayiray maamulaha madasha. Fadlan la xiriir admin-ka.'
+        : 'This account has been suspended by the platform administrator.';
+    }
 
     const safeRole: UserRole = existing.role === 'teacher' ? 'teacher' : 'student';
     const fallbackProfile: UserProfile = {
@@ -1639,6 +1979,7 @@ export default function App() {
       downloadedModules: [],
       favoriteBooks: [],
       isCloudSynced: false,
+      suspended: Boolean(existing.suspended),
     };
 
     const snap = loadUserOfflineSnapshot(existing.uid, fallbackProfile);
@@ -1745,6 +2086,7 @@ export default function App() {
   }
 
   async function handleSignOut() {
+    clearCachedCloudWorkspace(profile?.uid);
     if (firebaseUser) {
       await signOut(auth);
     }
@@ -1766,7 +2108,7 @@ export default function App() {
     });
 
     const isCloudAlert = cloudRegistrationAlerts.some((a) => a.id === alertId);
-    if (isCloudAlert && firebaseUser && firebaseUser.email === ADMIN_EMAIL) {
+    if (isCloudAlert && firebaseUser && firebaseUser.email?.toLowerCase() === ADMIN_EMAIL) {
       try {
         await updateDoc(doc(db, 'registrationAlerts', alertId), { read: true });
       } catch (err) {
@@ -1783,15 +2125,17 @@ export default function App() {
       return next;
     });
 
-    if (firebaseUser && firebaseUser.email === ADMIN_EMAIL) {
+    if (firebaseUser && firebaseUser.email?.toLowerCase() === ADMIN_EMAIL) {
       const unreadCloud = cloudRegistrationAlerts.filter((a) => !a.read);
-      for (const a of unreadCloud) {
-        try {
-          await updateDoc(doc(db, 'registrationAlerts', a.id), { read: true });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.UPDATE, `registrationAlerts/${a.id}`);
-        }
-      }
+      await Promise.all(
+        unreadCloud.map(async (a) => {
+          try {
+            await updateDoc(doc(db, 'registrationAlerts', a.id), { read: true });
+          } catch (err) {
+            handleFirestoreError(err, OperationType.UPDATE, `registrationAlerts/${a.id}`);
+          }
+        })
+      );
     }
   }
 
@@ -2362,6 +2706,9 @@ export default function App() {
     if (input.pdfBytes && input.pdfBytes.byteLength > 0) {
       savedLocalPdf = await savePdfBinary(bookId, input.pdfBytes);
     }
+    if (input.coverImage) {
+      void saveBookCover(bookId, input.coverImage);
+    }
 
     const newBook: HealthBook = {
       id: bookId,
@@ -2433,6 +2780,7 @@ export default function App() {
   async function handleDeleteBook(bookId: string) {
     if (!profile) return;
     void deletePdfBinary(bookId);
+    void deleteBookCover(bookId);
     setDeviceBooks((prev) => {
       const next = prev.filter((b) => b.id !== bookId);
       saveDeviceBooks(next);
@@ -2500,11 +2848,163 @@ export default function App() {
     }
   }
 
-  if (!authReady) {
+  async function handleSaveAppConfig(next: Omit<AppPlatformConfig, 'id'>) {
+    if (!isAdminUser) return;
+    const fullCfg: AppPlatformConfig = {
+      id: 'global',
+      ...next,
+    };
+    setAppConfig(fullCfg);
+    saveCachedAppConfig(fullCfg);
+
+    if (firebaseUser && firebaseUser.email?.toLowerCase() === ADMIN_EMAIL) {
+      try {
+        await setDoc(doc(db, 'appConfig', 'global'), {
+          id: 'global',
+          appName: fullCfg.appName,
+          globalBannerText: fullCfg.globalBannerText,
+          globalBannerType: fullCfg.globalBannerType,
+          maintenanceMode: fullCfg.maintenanceMode,
+          allowNewRegistrations: fullCfg.allowNewRegistrations,
+          enableAiTutor: fullCfg.enableAiTutor,
+          enableCommunity: fullCfg.enableCommunity,
+          enableFlashcards: fullCfg.enableFlashcards,
+          enableBookUploads: fullCfg.enableBookUploads,
+          defaultLanguage: fullCfg.defaultLanguage,
+          updatedByUid: firebaseUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, 'appConfig/global');
+      }
+    }
+  }
+
+  async function handleToggleUserSuspended(targetUid: string, nextSuspended: boolean) {
+    if (!isAdminUser) return;
+    const cloudMatch = allUsers.find((u) => u.uid === targetUid);
+    if (cloudMatch && cloudMatch.email.toLowerCase() === ADMIN_EMAIL) return;
+    if (profile && targetUid === profile.uid && profile.email.toLowerCase() === ADMIN_EMAIL) return;
+
+    if (cloudMatch && firebaseUser && firebaseUser.email?.toLowerCase() === ADMIN_EMAIL) {
+      try {
+        await updateDoc(doc(db, 'users', targetUid), {
+          suspended: nextSuspended,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
+      }
+      return;
+    }
+
+    const accounts = getLocalAccounts();
+    const matchingKey = Object.keys(accounts).find((k) => accounts[k].uid === targetUid);
+    if (matchingKey) {
+      accounts[matchingKey] = { ...accounts[matchingKey], suspended: nextSuspended };
+      try {
+        localStorage.setItem(LOCAL_ACCOUNTS_KEY, JSON.stringify(accounts));
+      } catch {
+        // ignore storage quota errors
+      }
+      try {
+        const rawSnap = localStorage.getItem(`${OFFLINE_USER_PREFIX}${targetUid}`);
+        if (rawSnap) {
+          const parsed = JSON.parse(rawSnap) as OfflineSnapshot;
+          if (parsed.profile) {
+            parsed.profile.suspended = nextSuspended;
+            localStorage.setItem(`${OFFLINE_USER_PREFIX}${targetUid}`, JSON.stringify(parsed));
+          }
+        }
+      } catch {
+        // ignore
+      }
+      setAccountsVersion((v) => v + 1);
+    }
+  }
+
+  async function handleDeleteUser(targetUid: string, source: 'google' | 'device') {
+    if (!isAdminUser) return;
+    const cloudMatch = allUsers.find((u) => u.uid === targetUid);
+    if (cloudMatch && cloudMatch.email.toLowerCase() === ADMIN_EMAIL) return;
+    if (profile && targetUid === profile.uid) return;
+
+    if (source === 'google' && firebaseUser && firebaseUser.email?.toLowerCase() === ADMIN_EMAIL) {
+      try {
+        await deleteDoc(doc(db, 'users', targetUid));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `users/${targetUid}`);
+      }
+      try {
+        await deleteDoc(doc(db, 'leaderboard', targetUid));
+      } catch {
+        // ignore if leaderboard doc does not exist
+      }
+      return;
+    }
+
+    const accounts = getLocalAccounts();
+    const matchingKey = Object.keys(accounts).find((k) => accounts[k].uid === targetUid);
+    if (matchingKey) {
+      delete accounts[matchingKey];
+      try {
+        localStorage.setItem(LOCAL_ACCOUNTS_KEY, JSON.stringify(accounts));
+        localStorage.removeItem(`${OFFLINE_USER_PREFIX}${targetUid}`);
+      } catch {
+        // ignore
+      }
+      setAccountsVersion((v) => v + 1);
+    }
+  }
+
+  async function handleDeleteAnnouncement(announcementId: string) {
+    if (!profile || (profile.role !== 'admin' && profile.role !== 'teacher')) return;
+    setAnnouncements((prev) => prev.filter((a) => a.id !== announcementId));
+    if (firebaseUser && profile.isCloudSynced) {
+      try {
+        await deleteDoc(doc(db, 'announcements', announcementId));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `announcements/${announcementId}`);
+      }
+    }
+  }
+
+  async function handleDeleteStudyGroup(groupId: string) {
+    if (!isAdminUser) return;
+    setStudyGroups((prev) => prev.filter((g) => g.id !== groupId));
+    if (firebaseUser && profile?.isCloudSynced) {
+      try {
+        await deleteDoc(doc(db, 'studyGroups', groupId));
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `studyGroups/${groupId}`);
+      }
+    }
+  }
+
+  async function handleDeleteGroupPost(groupId: string, postId: string) {
+    if (!profile) return;
+    setGroupPosts((prev) => prev.filter((p) => p.id !== postId));
+    if (firebaseUser && profile.isCloudSynced) {
+      try {
+        await deleteDoc(doc(db, 'studyGroups', groupId, 'posts', postId));
+      } catch (err) {
+        handleFirestoreError(
+          err,
+          OperationType.DELETE,
+          `studyGroups/${groupId}/posts/${postId}`
+        );
+      }
+    }
+  }
+
+  if (!authReady || (firebaseUser && !profile && !authError)) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#F8FAFC] dark:bg-[#070E1D] text-[#10234B] dark:text-slate-300 text-sm font-semibold">
-        <HilaacLogo size={44} inverted={isDark} />
-        <span>{language === 'so' ? 'Fadlan sug...' : 'Loading Hilaac Healthcare Learning Platform...'}</span>
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#F8FAFC] dark:bg-[#070E1D] px-4">
+        <HilaacLogo size={42} inverted={isDark} />
+        <div className="flex items-center gap-2 text-xs font-bold text-[#10234B] dark:text-slate-200">
+          <Loader2 className="w-4 h-4 animate-spin text-[#079B62]" />
+          <span>{language === 'so' ? 'Furaya madasha...' : 'Opening workspace...'}</span>
+        </div>
       </div>
     );
   }
@@ -2519,6 +3019,9 @@ export default function App() {
       <LoginView
         hasExistingAccounts={hasExistingAccounts}
         hasLocalAdmin={hasLocalAdmin}
+        appName={appConfig.appName}
+        allowNewRegistrations={appConfig.allowNewRegistrations}
+        maintenanceMode={appConfig.maintenanceMode}
         onRegisterLocalAccount={handleRegisterLocalAccount}
         onSignInLocalAccount={handleSignInLocalAccount}
         onResetLocalPassword={handleResetLocalPassword}
@@ -2535,7 +3038,65 @@ export default function App() {
 
   const isSo = language === 'so';
 
-  const navItems: {
+  if (profile.suspended && !isAdminUser) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4 bg-[#F8FAFC] dark:bg-[#070E1D]">
+        <div className="max-w-md w-full rounded-[16px] border border-red-200 dark:border-red-900 bg-white dark:bg-[#0D172B] p-6 text-center space-y-3 shadow-sm">
+          <div className="w-12 h-12 rounded-full bg-red-50 dark:bg-red-950/50 text-red-600 flex items-center justify-center mx-auto">
+            <Ban className="w-5 h-5 shrink-0" />
+          </div>
+          <h1 className="font-display text-lg font-extrabold text-[#10234B] dark:text-white">
+            {isSo ? 'Akoonka Waa La Xayiray' : 'Account Suspended'}
+          </h1>
+          <p className="text-xs sm:text-sm text-[#475569] dark:text-slate-300 leading-relaxed">
+            {isSo
+              ? 'Akoonkan waxaa si ku meel gaar ah u xayiray maamulaha guud ee madasha.'
+              : 'Your account access has been paused by the platform administrator. Please contact administration for assistance.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
+            className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-[9px] bg-[#10234B] text-white text-xs font-bold"
+          >
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <span>{isSo ? 'Ka Bax Akoonka' : 'Log Out'}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (appConfig.maintenanceMode && !isAdminUser) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4 bg-[#F8FAFC] dark:bg-[#070E1D]">
+        <div className="max-w-md w-full rounded-[16px] border border-[#F59E0B]/40 bg-white dark:bg-[#0D172B] p-6 text-center space-y-3 shadow-sm">
+          <div className="w-12 h-12 rounded-full bg-[#FFFBEB] dark:bg-amber-950/50 text-[#F59E0B] flex items-center justify-center mx-auto">
+            <Wrench className="w-5 h-5 shrink-0" />
+          </div>
+          <h1 className="font-display text-lg font-extrabold text-[#10234B] dark:text-white">
+            {isSo ? 'Madasha Waa La Dayactirayaa' : 'Platform Under Maintenance'}
+          </h1>
+          <p className="text-xs sm:text-sm text-[#475569] dark:text-slate-300 leading-relaxed">
+            {appConfig.globalBannerText.trim()
+              ? appConfig.globalBannerText
+              : isSo
+              ? 'Maamulaha ayaa hadda wada cusbooneysiin iyo dayactir. Fadlan dib u soo noqo waxyar kadib.'
+              : 'The platform administrator is performing scheduled updates. Please check back shortly.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => void handleSignOut()}
+            className="min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-[9px] bg-[#10234B] text-white text-xs font-bold"
+          >
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
+            <span>{isSo ? 'Ka Bax Akoonka' : 'Log Out'}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const allNavItems: {
     key: AppNavTab;
     label: string;
     mobileLabel: string;
@@ -2573,6 +3134,15 @@ export default function App() {
     },
   ];
 
+  const navItems = allNavItems.filter((item) => {
+    if (isAdminUser) return true;
+    if (item.key === 'flashcards' && !appConfig.enableFlashcards) return false;
+    if (item.key === 'community' && !appConfig.enableAiTutor && !appConfig.enableCommunity) {
+      return false;
+    }
+    return true;
+  });
+
   const desktopNavItems = isAdminUser
     ? [
         ...navItems,
@@ -2584,6 +3154,9 @@ export default function App() {
         },
       ]
     : navItems;
+
+  const mobileNavColsClass =
+    navItems.length <= 3 ? 'grid-cols-3' : navItems.length === 4 ? 'grid-cols-4' : 'grid-cols-5';
 
   const sidebarSubjects: AcademicSubject[] = [
     'Pharmacology',
@@ -2603,7 +3176,7 @@ export default function App() {
           <HilaacLogo size={38} />
           <div className="min-w-0">
             <div className="font-display font-extrabold text-sm tracking-tight text-white truncate">
-              HILAAC
+              {appConfig.appName.toUpperCase()}
             </div>
             <div className="text-[11px] font-medium text-slate-300 truncate">
               {isSo ? 'Waxbarashada Caafimaadka' : 'Healthcare Learning Platform'}
@@ -2809,10 +3382,35 @@ export default function App() {
           </div>
         )}
 
+        {isAdminUser && appConfig.maintenanceMode && (
+          <div className="bg-amber-500/15 border-b border-[#F59E0B]/40 px-4 py-1.5 text-xs font-bold text-[#B45309] dark:text-[#FDE68A] flex items-center justify-center gap-2 text-center">
+            <Wrench className="w-3.5 h-3.5 shrink-0 text-[#F59E0B]" />
+            <span>
+              {isSo
+                ? 'Maintenance Mode Wuu Shidan Yahay — Ardayda & Macallimiinta way ka xiran tahay.'
+                : 'Maintenance Mode Active — Non-admin access is currently paused.'}
+            </span>
+          </div>
+        )}
+
+        {appConfig.globalBannerText.trim() && (
+          <div
+            className={`border-b px-4 py-2 text-xs font-bold text-center ${
+              appConfig.globalBannerType === 'warning'
+                ? 'bg-[#FFFBEB] dark:bg-amber-950/50 border-[#F59E0B]/40 text-[#B45309] dark:text-amber-200'
+                : appConfig.globalBannerType === 'success'
+                ? 'bg-[#ECFDF5] dark:bg-emerald-950/50 border-[#079B62]/40 text-[#065F46] dark:text-emerald-200'
+                : 'bg-[#10234B] border-[#1E2E4D] text-white'
+            }`}
+          >
+            {appConfig.globalBannerText}
+          </div>
+        )}
+
         {isAdminUser && unreadAlertsCount > 0 && latestUnreadAlert && (
           <div className="bg-[#10234B] border-b border-[#F59E0B]/60 px-4 py-2 text-xs font-bold text-white flex flex-wrap items-center justify-center gap-3">
             <span className="inline-flex items-center gap-1.5">
-              <BellRing className="w-3.5 h-3.5 text-[#F59E0B]" />
+              <BellRing className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
               {isSo ? 'Isticmaale Cusub:' : 'New User Registered:'} {latestUnreadAlert.displayName} ({latestUnreadAlert.role})
               {unreadAlertsCount > 1 ? ` +${unreadAlertsCount - 1}` : ''}
             </span>
@@ -2850,7 +3448,7 @@ export default function App() {
                     : 'bg-[#F59E0B] text-[#10234B]'
                 }`}
               >
-                <Clock className="w-3 h-3" />
+                <Clock className="w-3 h-3 shrink-0" />
                 {activeStudySession.status === 'running'
                   ? isSo
                     ? 'Socda'
@@ -2859,10 +3457,10 @@ export default function App() {
                   ? 'Hakis'
                   : 'Paused'}
               </span>
-              <span className="font-mono text-sm font-extrabold tabular-nums text-[#FDE68A] shrink-0">
-                {String(Math.floor(sessionElapsedSeconds / 60)).padStart(2, '0')}:
-                {String(sessionElapsedSeconds % 60).padStart(2, '0')}
-              </span>
+              <LiveElapsedClock
+                session={activeStudySession}
+                className="text-sm font-extrabold text-[#FDE68A] shrink-0"
+              />
               <span className="text-xs font-semibold text-slate-200 truncate">
                 {activeStudySession.moduleTitle}
               </span>
@@ -2875,7 +3473,7 @@ export default function App() {
                   onClick={handlePauseStudySession}
                   className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-[#F59E0B] hover:bg-[#D97706] text-[#10234B] text-xs font-bold"
                 >
-                  <Pause className="w-3.5 h-3.5" />
+                  <Pause className="w-3.5 h-3.5 shrink-0" />
                   {isSo ? 'Haki' : 'Pause'}
                 </button>
               ) : (
@@ -2884,7 +3482,7 @@ export default function App() {
                   onClick={handleResumeStudySession}
                   className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-[#079B62] hover:bg-[#058152] text-white text-xs font-bold"
                 >
-                  <Play className="w-3.5 h-3.5" />
+                  <Play className="w-3.5 h-3.5 shrink-0" />
                   {isSo ? 'Sii Wad' : 'Resume'}
                 </button>
               )}
@@ -2893,152 +3491,166 @@ export default function App() {
                 onClick={handleFinishStudySession}
                 className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-white/15 hover:bg-white/25 text-white text-xs font-bold"
               >
-                <Square className="w-3 h-3" />
+                <Square className="w-3 h-3 shrink-0" />
                 {isSo ? 'Dhammee' : 'Finish'}
               </button>
             </div>
           </div>
         )}
 
-        {/* Main Workspace Container (extra bottom padding on mobile for fixed bottom nav) */}
+        {/* Main Workspace Container */}
         <main className="flex-1 w-full max-w-[1220px] mx-auto px-3.5 sm:px-6 py-4 sm:py-6 pb-20 lg:pb-8">
-          {activeTab === 'dashboard' && (
-            <DashboardAndTasksView
-              profile={profile}
-              books={allBooks}
-              tasks={tasks}
-              studyLogs={studyLogs}
-              flashcards={flashcards}
-              announcements={announcements}
-              isOnline={isOnline}
-              language={language}
-              notificationPermission={notificationPermission}
-              onRequestNotifications={handleRequestNotifications}
-              onSendTestNotification={handleSendTestNotification}
-              onAddTask={handleAddTask}
-              onToggleTask={handleToggleTask}
-              onDeleteTask={handleDeleteTask}
-              onToggleDownloadBook={handleToggleDownloadBook}
-              onOpenModule={(subj) => {
-                setActiveSubject(subj);
-                navigateToTab('modules');
-              }}
-              onNavigateTab={navigateToTab}
-            />
-          )}
+          <Suspense fallback={<TabLoadingFallback />}>
+            {activeTab === 'dashboard' && (
+              <DashboardAndTasksView
+                profile={profile}
+                books={allBooks}
+                tasks={tasks}
+                studyLogs={studyLogs}
+                flashcards={flashcards}
+                announcements={announcements}
+                isOnline={isOnline}
+                language={language}
+                notificationPermission={notificationPermission}
+                onRequestNotifications={handleRequestNotifications}
+                onSendTestNotification={handleSendTestNotification}
+                onAddTask={handleAddTask}
+                onToggleTask={handleToggleTask}
+                onDeleteTask={handleDeleteTask}
+                onToggleDownloadBook={handleToggleDownloadBook}
+                onOpenModule={(subj) => {
+                  setActiveSubject(subj);
+                  navigateToTab('modules');
+                }}
+                onNavigateTab={navigateToTab}
+              />
+            )}
 
-          {activeTab === 'modules' && (
-            <SubjectModulesView
-              activeSubject={activeSubject}
-              onSelectSubject={setActiveSubject}
-              studyLogs={studyLogs}
-              language={language}
-              activeStudySession={activeStudySession}
-              sessionElapsedSeconds={sessionElapsedSeconds}
-              onStartStudySession={handleStartStudySession}
-              onPauseStudySession={handlePauseStudySession}
-              onResumeStudySession={handleResumeStudySession}
-              onFinishStudySession={handleFinishStudySession}
-              onLogReadingSession={handleLogReadingSession}
-              onLogQuizScore={handleLogQuizScore}
-            />
-          )}
+            {activeTab === 'modules' && (
+              <SubjectModulesView
+                activeSubject={activeSubject}
+                onSelectSubject={setActiveSubject}
+                studyLogs={studyLogs}
+                language={language}
+                activeStudySession={activeStudySession}
+                onStartStudySession={handleStartStudySession}
+                onPauseStudySession={handlePauseStudySession}
+                onResumeStudySession={handleResumeStudySession}
+                onFinishStudySession={handleFinishStudySession}
+                onLogReadingSession={handleLogReadingSession}
+                onLogQuizScore={handleLogQuizScore}
+              />
+            )}
 
-          {activeTab === 'reader' && (
-            <ReaderAndBooksView
-              profile={profile}
-              books={allBooks}
-              annotations={annotations}
-              language={language}
-              onSaveAnnotation={handleSaveAnnotation}
-              onDeleteAnnotation={handleDeleteAnnotation}
-              onToggleDownloadBook={handleToggleDownloadBook}
-              onToggleFavoriteBook={handleToggleFavoriteBook}
-              onAddDeviceBook={handleAddBook}
-              onDeleteBook={handleDeleteBook}
-              activeStudySession={activeStudySession}
-              sessionElapsedSeconds={sessionElapsedSeconds}
-              onStartStudySession={handleStartStudySession}
-              onPauseStudySession={handlePauseStudySession}
-              onResumeStudySession={handleResumeStudySession}
-              onFinishStudySession={handleFinishStudySession}
-            />
-          )}
+            {activeTab === 'reader' && (
+              <ReaderAndBooksView
+                profile={profile}
+                books={allBooks}
+                annotations={annotations}
+                language={language}
+                enableBookUploads={isAdminUser || appConfig.enableBookUploads}
+                onSaveAnnotation={handleSaveAnnotation}
+                onDeleteAnnotation={handleDeleteAnnotation}
+                onToggleDownloadBook={handleToggleDownloadBook}
+                onToggleFavoriteBook={handleToggleFavoriteBook}
+                onAddDeviceBook={handleAddBook}
+                onDeleteBook={handleDeleteBook}
+                activeStudySession={activeStudySession}
+                onStartStudySession={handleStartStudySession}
+                onPauseStudySession={handlePauseStudySession}
+                onResumeStudySession={handleResumeStudySession}
+                onFinishStudySession={handleFinishStudySession}
+              />
+            )}
 
-          {activeTab === 'flashcards' && (
-            <FlashcardsView
-              flashcards={flashcards}
-              language={language}
-              onReviewCard={handleReviewCard}
-              onAddFlashcard={handleAddFlashcard}
-            />
-          )}
+            {activeTab === 'flashcards' && (isAdminUser || appConfig.enableFlashcards) && (
+              <FlashcardsView
+                flashcards={flashcards}
+                language={language}
+                onReviewCard={handleReviewCard}
+                onAddFlashcard={handleAddFlashcard}
+              />
+            )}
 
-          {activeTab === 'community' && (
-            <CommunityAndTutorView
-              profile={profile}
-              studyGroups={studyGroups}
-              activeGroupId={activeGroupId}
-              onSelectGroup={setActiveGroupId}
-              groupPosts={groupPosts}
-              leaderboard={leaderboard}
-              isOnline={isOnline}
-              language={language}
-              onCreateStudyGroup={handleCreateStudyGroup}
-              onJoinStudyGroup={handleJoinStudyGroup}
-              onCreatePost={handleCreatePost}
-            />
-          )}
+            {activeTab === 'community' &&
+              (isAdminUser || appConfig.enableAiTutor || appConfig.enableCommunity) && (
+                <CommunityAndTutorView
+                  profile={profile}
+                  books={allBooks}
+                  studyGroups={studyGroups}
+                  activeGroupId={activeGroupId}
+                  onSelectGroup={setActiveGroupId}
+                  groupPosts={groupPosts}
+                  leaderboard={leaderboard}
+                  isOnline={isOnline}
+                  language={language}
+                  enableAiTutor={appConfig.enableAiTutor}
+                  enableCommunity={appConfig.enableCommunity}
+                  onCreateStudyGroup={handleCreateStudyGroup}
+                  onJoinStudyGroup={handleJoinStudyGroup}
+                  onCreatePost={handleCreatePost}
+                  onDeleteStudyGroup={handleDeleteStudyGroup}
+                  onDeletePost={handleDeleteGroupPost}
+                />
+              )}
 
-          {activeTab === 'admin' && isAdminUser && (
-            <AdminTeacherPanelView
-              profile={profile}
-              allUsers={allUsers}
-              monitoredUsers={monitoredUsers}
-              adminMeta={adminMeta}
-              announcements={announcements}
-              books={allBooks}
-              tasks={tasks}
-              studyLogs={studyLogs}
-              registrationAlerts={allRegistrationAlerts}
-              language={language}
-              onMarkAlertRead={handleMarkAlertRead}
-              onMarkAllAlertsRead={handleMarkAllAlertsRead}
-              onPublishAnnouncement={handlePublishAnnouncement}
-              onAddBook={handleAddBook}
-              onDeleteBook={handleDeleteBook}
-              onUpdateUserRole={handleUpdateUserRole}
-              onUpdateDisplayName={handleUpdateDisplayName}
-              onUpdateAdminMeta={handleSaveAdminMeta}
-            />
-          )}
+            {activeTab === 'admin' && isAdminUser && (
+              <AdminTeacherPanelView
+                profile={profile}
+                allUsers={allUsers}
+                monitoredUsers={monitoredUsers}
+                adminMeta={adminMeta}
+                appConfig={appConfig}
+                announcements={announcements}
+                books={allBooks}
+                studyGroups={studyGroups}
+                tasks={tasks}
+                studyLogs={studyLogs}
+                registrationAlerts={allRegistrationAlerts}
+                language={language}
+                onMarkAlertRead={handleMarkAlertRead}
+                onMarkAllAlertsRead={handleMarkAllAlertsRead}
+                onPublishAnnouncement={handlePublishAnnouncement}
+                onDeleteAnnouncement={handleDeleteAnnouncement}
+                onAddBook={handleAddBook}
+                onDeleteBook={handleDeleteBook}
+                onDeleteStudyGroup={handleDeleteStudyGroup}
+                onUpdateUserRole={handleUpdateUserRole}
+                onToggleUserSuspended={handleToggleUserSuspended}
+                onDeleteUser={handleDeleteUser}
+                onSaveAppConfig={handleSaveAppConfig}
+                onUpdateDisplayName={handleUpdateDisplayName}
+                onUpdateAdminMeta={handleSaveAdminMeta}
+              />
+            )}
+          </Suspense>
         </main>
-      </div>
 
-      {/* Mobile Fixed Bottom Tab Bar (< lg, compact 56px height) */}
-      <nav
-        aria-label="Mobile Primary Navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-14 pb-safe bg-white/95 dark:bg-[#0D172B]/95 backdrop-blur-md border-t border-[#E2E8F0] dark:border-[#1E2E4D] grid grid-cols-5 items-center"
-      >
-        {navItems.map((item) => {
-          const isActive = activeTab === item.key;
-          return (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => navigateToTab(item.key)}
-              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition-colors px-1 ${
-                isActive
-                  ? 'text-[#079B62]'
-                  : 'text-[#475569] dark:text-slate-400 hover:text-[#10234B] dark:hover:text-white'
-              }`}
-            >
-              <span className={isActive ? 'scale-105 transition-transform' : ''}>{item.icon}</span>
-              <span className="truncate max-w-full">{item.mobileLabel}</span>
-            </button>
-          );
-        })}
-      </nav>
+        {/* Mobile Bottom Navigation Bar (< lg) */}
+        <nav
+          aria-label="Mobile Bottom Navigation"
+          className={`lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#0D172B]/95 backdrop-blur-md border-t border-[#E2E8F0] dark:border-[#1E2E4D] px-1.5 py-1 grid ${mobileNavColsClass} gap-1`}
+        >
+          {navItems.map((item) => {
+            const isActive = activeTab === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => navigateToTab(item.key)}
+                className={`min-h-[46px] rounded-[9px] flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition-colors px-1 ${
+                  isActive
+                    ? 'bg-[#079B62] text-white shadow-xs'
+                    : 'text-[#475569] dark:text-slate-300 hover:bg-[#F1F5F9] dark:hover:bg-[#13203C] hover:text-[#10234B] dark:hover:text-white'
+                }`}
+              >
+                {item.icon}
+                <span className="truncate max-w-full">{item.mobileLabel}</span>
+              </button>
+            );
+          })}
+        </nav>
+      </div>
 
       {/* Dedicated Admin Owner Profile Modal or Student Profile Modal */}
       {showProfileModal &&

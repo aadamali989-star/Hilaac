@@ -13,6 +13,8 @@ import {
   Highlighter,
   ImagePlus,
   Link2,
+  Maximize2,
+  Minimize2,
   Moon,
   Pause,
   PenLine,
@@ -35,7 +37,7 @@ import type {
 } from '../types';
 import { parseDeviceBookFile, readDeviceCoverImage } from '../utils/deviceBooks';
 import { InAppPdfViewer } from './InAppPdfViewer';
-import { EmptyStateBox, PageHeroHeader, SectionCard } from './UiPrimitives';
+import { EmptyStateBox, LiveElapsedClock, PageHeroHeader, SectionCard } from './UiPrimitives';
 import thumbBooks from '../assets/images/thumb_medical_books_1795767006210.jpg';
 
 interface DeviceBookPayload {
@@ -58,6 +60,7 @@ interface ReaderAndBooksViewProps {
   books: HealthBook[];
   annotations: ReaderAnnotation[];
   language?: AppLanguage;
+  enableBookUploads?: boolean;
   onSaveAnnotation: (annotation: {
     bookId: string;
     pageTitle: string;
@@ -71,7 +74,6 @@ interface ReaderAndBooksViewProps {
   onAddDeviceBook: (book: DeviceBookPayload) => Promise<string | null>;
   onDeleteBook: (bookId: string) => Promise<void>;
   activeStudySession: ActiveStudySession | null;
-  sessionElapsedSeconds: number;
   onStartStudySession: (subject: AcademicSubject, moduleTitle: string) => void;
   onPauseStudySession: () => void;
   onResumeStudySession: () => void;
@@ -121,6 +123,11 @@ const BookCoverVisual: React.FC<{
   compact?: boolean;
 }> = ({ book, compact = false }) => {
   const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [book.coverImage]);
+
   const showImage = Boolean(book.coverImage) && !imgFailed;
 
   return (
@@ -133,6 +140,9 @@ const BookCoverVisual: React.FC<{
         <img
           src={book.coverImage}
           alt={`${book.title} cover`}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
           className="h-full w-full object-cover"
         />
@@ -177,13 +187,21 @@ const COVER_COLORS: { id: BookCoverColor; label: string; swatch: string }[] = [
 
 type ReaderPaperTheme = 'white' | 'sepia' | 'dark';
 type ReaderFontFamily = 'serif' | 'sans';
+type ReaderLineSpacing = 'compact' | 'comfortable' | 'relaxed';
+type ReaderLayoutMode = 'normal' | 'expanded' | 'fullscreen';
 
 const READER_FONT_SIZES = [
-  { label: '15px', bodyClass: 'text-[15px] leading-[1.82]', titleClass: 'text-xl sm:text-2xl' },
-  { label: '17px', bodyClass: 'text-[17px] leading-[1.85]', titleClass: 'text-2xl sm:text-[26px]' },
-  { label: '19px', bodyClass: 'text-[19px] leading-[1.88]', titleClass: 'text-2xl sm:text-[28px]' },
-  { label: '21px', bodyClass: 'text-[21px] leading-[1.9]', titleClass: 'text-[26px] sm:text-[30px]' },
+  { label: '15px', bodyClass: 'text-[15px]', titleClass: 'text-xl sm:text-2xl' },
+  { label: '17px', bodyClass: 'text-[17px]', titleClass: 'text-2xl sm:text-[26px]' },
+  { label: '19px', bodyClass: 'text-[19px]', titleClass: 'text-2xl sm:text-[28px]' },
+  { label: '21px', bodyClass: 'text-[21px]', titleClass: 'text-[26px] sm:text-[30px]' },
 ] as const;
+
+const LINE_SPACING_CLASSES: Record<ReaderLineSpacing, string> = {
+  compact: 'leading-[1.58]',
+  comfortable: 'leading-[1.86]',
+  relaxed: 'leading-[2.15]',
+};
 
 const READER_THEME_STYLES: Record<
   ReaderPaperTheme,
@@ -257,11 +275,35 @@ const READER_THEME_STYLES: Record<
 const READER_PREFS_KEY = 'hilaac_reader_prefs_v1';
 const RECENT_BOOKS_KEY = 'hilaac_recent_books_v1';
 
+interface SavedReadingPositions {
+  lastBookId?: string;
+  chapterByBook: Record<string, number>;
+  pdfPageByBook: Record<string, number>;
+}
+
+function loadReadingPositions(uid: string): SavedReadingPositions {
+  try {
+    const raw = localStorage.getItem(`hilaac_reader_pos_v1_${uid}`);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<SavedReadingPositions>;
+      return {
+        lastBookId: typeof parsed.lastBookId === 'string' ? parsed.lastBookId : undefined,
+        chapterByBook: parsed.chapterByBook && typeof parsed.chapterByBook === 'object' ? parsed.chapterByBook : {},
+        pdfPageByBook: parsed.pdfPageByBook && typeof parsed.pdfPageByBook === 'object' ? parsed.pdfPageByBook : {},
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { chapterByBook: {}, pdfPageByBook: {} };
+}
+
 export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
   profile,
   books,
   annotations,
   language = 'en',
+  enableBookUploads = true,
   onSaveAnnotation,
   onDeleteAnnotation,
   onToggleDownloadBook,
@@ -269,15 +311,31 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
   onAddDeviceBook,
   onDeleteBook,
   activeStudySession,
-  sessionElapsedSeconds,
   onStartStudySession,
   onPauseStudySession,
   onResumeStudySession,
   onFinishStudySession,
 }) => {
   const isSo = language === 'so';
-  const [selectedBookId, setSelectedBookId] = useState(books[0]?.id ?? '');
-  const [selectedChapterIndex, setSelectedChapterIndex] = useState(0);
+  const canUploadBooks = enableBookUploads || profile.role === 'admin';
+  const initialPositions = useMemo(() => loadReadingPositions(profile.uid), [profile.uid]);
+
+  const [selectedBookId, setSelectedBookId] = useState(() => {
+    if (initialPositions.lastBookId && books.some((b) => b.id === initialPositions.lastBookId)) {
+      return initialPositions.lastBookId;
+    }
+    return books[0]?.id ?? '';
+  });
+  const [selectedChapterIndex, setSelectedChapterIndex] = useState(() => {
+    const startBookId =
+      initialPositions.lastBookId && books.some((b) => b.id === initialPositions.lastBookId)
+        ? initialPositions.lastBookId
+        : books[0]?.id ?? '';
+    return startBookId ? initialPositions.chapterByBook[startBookId] ?? 0 : 0;
+  });
+  const [readerPositions, setReaderPositions] = useState<SavedReadingPositions>(initialPositions);
+  const [pdfProgress, setPdfProgress] = useState<{ page: number; total: number } | null>(null);
+  const [readerLayout, setReaderLayout] = useState<ReaderLayoutMode>('normal');
   const [filterCategory, setFilterCategory] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [previewBookId, setPreviewBookId] = useState<string | null>(null);
@@ -363,16 +421,40 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
     return 1;
   });
 
+  const [readerLineSpacing, setReaderLineSpacing] = useState<ReaderLineSpacing>(() => {
+    try {
+      const raw = localStorage.getItem(READER_PREFS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { lineSpacing?: ReaderLineSpacing };
+        if (
+          parsed.lineSpacing === 'compact' ||
+          parsed.lineSpacing === 'comfortable' ||
+          parsed.lineSpacing === 'relaxed'
+        ) {
+          return parsed.lineSpacing;
+        }
+      }
+    } catch {
+      // fallback
+    }
+    return 'comfortable';
+  });
+
   useEffect(() => {
     try {
       localStorage.setItem(
         READER_PREFS_KEY,
-        JSON.stringify({ theme: readerTheme, font: readerFont, fontStep: readerFontStep })
+        JSON.stringify({
+          theme: readerTheme,
+          font: readerFont,
+          fontStep: readerFontStep,
+          lineSpacing: readerLineSpacing,
+        })
       );
     } catch {
       // ignore storage quota errors
     }
-  }, [readerTheme, readerFont, readerFontStep]);
+  }, [readerTheme, readerFont, readerFontStep, readerLineSpacing]);
 
   useEffect(() => {
     try {
@@ -383,6 +465,7 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
   }, [recentBookIds]);
 
   const readerRef = useRef<HTMLDivElement | null>(null);
+  const chapterTouchStartRef = useRef<{ x: number; y: number } | null>(null);
   const deviceBookInputRef = useRef<HTMLInputElement | null>(null);
   const deviceCoverInputRef = useRef<HTMLInputElement | null>(null);
   const quickPdfInputRef = useRef<HTMLInputElement | null>(null);
@@ -423,9 +506,71 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
     });
   }, [books, filterCategory, favoriteIds, searchQuery]);
 
+  useEffect(() => {
+    if (books.length === 0) return;
+    if (!selectedBookId || !books.some((b) => b.id === selectedBookId)) {
+      const preferred =
+        initialPositions.lastBookId && books.some((b) => b.id === initialPositions.lastBookId)
+          ? initialPositions.lastBookId
+          : books[0].id;
+      setSelectedBookId(preferred);
+      const targetBook = books.find((b) => b.id === preferred);
+      const savedCh = initialPositions.chapterByBook[preferred] ?? 0;
+      const safeCh = targetBook
+        ? Math.min(Math.max(0, savedCh), Math.max(0, targetBook.chapters.length - 1))
+        : 0;
+      setSelectedChapterIndex(safeCh);
+    }
+  }, [books, selectedBookId, initialPositions]);
+
+  useEffect(() => {
+    if (!activeBook) return;
+    setReaderPositions((prev) => {
+      const next: SavedReadingPositions = {
+        lastBookId: activeBook.id,
+        chapterByBook: { ...prev.chapterByBook, [activeBook.id]: selectedChapterIndex },
+        pdfPageByBook: prev.pdfPageByBook,
+      };
+      try {
+        localStorage.setItem(`hilaac_reader_pos_v1_${profile.uid}`, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, [activeBook?.id, selectedChapterIndex, profile.uid]);
+
+  useEffect(() => {
+    if (!activeBook) return;
+    const handleKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'Escape' && readerLayout === 'fullscreen') {
+        setReaderLayout('expanded');
+      } else if (e.key === 'ArrowRight' && selectedChapterIndex < activeBook.chapters.length - 1) {
+        setSelectedChapterIndex((i) => Math.min(activeBook.chapters.length - 1, i + 1));
+      } else if (e.key === 'ArrowLeft' && selectedChapterIndex > 0) {
+        setSelectedChapterIndex((i) => Math.max(0, i - 1));
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [activeBook?.id, activeBook?.chapters.length, selectedChapterIndex, readerLayout]);
+
   function openBookInReader(bookId: string) {
+    const savedChapter = readerPositions.chapterByBook[bookId] ?? 0;
+    const targetBook = books.find((b) => b.id === bookId);
+    const safeChapter = targetBook
+      ? Math.min(Math.max(0, savedChapter), Math.max(0, targetBook.chapters.length - 1))
+      : 0;
     setSelectedBookId(bookId);
-    setSelectedChapterIndex(0);
+    setSelectedChapterIndex(safeChapter);
+    setPdfProgress(null);
     setPreviewBookId(null);
     setRecentBookIds((prev) => [bookId, ...prev.filter((id) => id !== bookId)].slice(0, 4));
     setTimeout(() => {
@@ -641,9 +786,6 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
   }
 
   const bookAnnotations = activeBook ? annotations.filter((a) => a.bookId === activeBook.id) : [];
-  const displaySeconds = activeStudySession ? sessionElapsedSeconds : 0;
-  const mm = String(Math.floor(displaySeconds / 60)).padStart(2, '0');
-  const ss = String(displaySeconds % 60).padStart(2, '0');
 
   return (
     <div className="space-y-5">
@@ -659,43 +801,46 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
         }
         rightSlot={
           <div className="flex flex-wrap items-center gap-2">
-            <input
-              ref={quickPdfInputRef}
-              type="file"
-              accept=".pdf,application/pdf"
-              onChange={handleQuickOpenPdf}
-              className="hidden"
-            />
-            <button
-              type="button"
-              onClick={() => quickPdfInputRef.current?.click()}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[9px] bg-[#10234B] hover:bg-[#193366] dark:bg-[#13203C] dark:border dark:border-[#F59E0B]/60 text-white text-xs font-bold transition-colors"
-            >
-              <FileText className="w-4 h-4 text-[#F59E0B]" />
-              {isSo ? 'Fur PDF App-ka' : 'Open PDF in App'}
-            </button>
+            {canUploadBooks && (
+              <>
+                <input
+                  ref={quickPdfInputRef}
+                  type="file"
+                  accept=".pdf,application/pdf"
+                  onChange={handleQuickOpenPdf}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => quickPdfInputRef.current?.click()}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[9px] bg-[#10234B] hover:bg-[#193366] dark:bg-[#13203C] dark:border dark:border-[#F59E0B]/60 text-white text-xs font-bold transition-colors"
+                >
+                  <FileText className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                  {isSo ? 'Fur PDF App-ka' : 'Open PDF in App'}
+                </button>
 
-            <button
-              type="button"
-              onClick={() => setShowDeviceModal(true)}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[9px] bg-[#079B62] hover:bg-[#058152] text-white text-xs font-bold transition-colors"
-            >
-              <FileUp className="w-4 h-4" />
-              {isSo ? 'Dooro / Ku Dar Buug' : 'Choose / Add Book'}
-            </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDeviceModal(true)}
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[9px] bg-[#079B62] hover:bg-[#058152] text-white text-xs font-bold transition-colors"
+                >
+                  <FileUp className="w-4 h-4 shrink-0" />
+                  {isSo ? 'Dooro / Ku Dar Buug' : 'Choose / Add Book'}
+                </button>
+              </>
+            )}
 
             <div className="min-h-[40px] flex items-center gap-2 rounded-[10px] border border-[#E2E8F0] dark:border-[#1E2E4D] bg-[#F8FAFC] dark:bg-[#13203C] px-3 py-1.5">
-              <span
-                className={`font-mono text-sm font-bold tabular-nums ${
+              <LiveElapsedClock
+                session={activeStudySession}
+                className={`text-sm font-bold ${
                   activeStudySession?.status === 'paused'
                     ? 'text-[#B45309] dark:text-[#F59E0B]'
                     : activeStudySession?.status === 'running'
                     ? 'text-[#079B62]'
                     : 'text-[#10234B] dark:text-white'
                 }`}
-              >
-                {mm}:{ss}
-              </span>
+              />
               {!activeStudySession ? (
                 <button
                   type="button"
@@ -711,7 +856,7 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-[#079B62] text-white text-xs font-bold hover:bg-[#058152]"
                 >
-                  <Play className="w-3.5 h-3.5" />
+                  <Play className="w-3.5 h-3.5 shrink-0" />
                   {isSo ? 'Bilow' : 'Start Timer'}
                 </button>
               ) : (
@@ -722,7 +867,7 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
                       onClick={onPauseStudySession}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-[#F59E0B] text-[#10234B] text-xs font-bold hover:bg-[#D97706]"
                     >
-                      <Pause className="w-3.5 h-3.5" />
+                      <Pause className="w-3.5 h-3.5 shrink-0" />
                       {isSo ? 'Haki' : 'Pause'}
                     </button>
                   ) : (
@@ -731,7 +876,7 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
                       onClick={onResumeStudySession}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-[#079B62] text-white text-xs font-bold hover:bg-[#058152]"
                     >
-                      <Play className="w-3.5 h-3.5" />
+                      <Play className="w-3.5 h-3.5 shrink-0" />
                       {isSo ? 'Sii Wad' : 'Resume'}
                     </button>
                   )}
@@ -740,7 +885,7 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
                     onClick={onFinishStudySession}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-[#10234B] text-white text-xs font-bold hover:opacity-90"
                   >
-                    <Square className="w-3.5 h-3.5" />
+                    <Square className="w-3.5 h-3.5 shrink-0" />
                     {isSo ? 'Dhammee' : 'Finish'}
                   </button>
                 </>
@@ -839,7 +984,19 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
         </div>
 
         {/* Book Covers Grid */}
-        {filteredBooks.length === 0 ? (
+        {books.length === 0 ? (
+          <EmptyStateBox
+            icon={<BookOpen className="w-5 h-5" />}
+            title={isSo ? 'Weli wax buug ah laguma darin' : 'No books in your library yet'}
+            description={
+              isSo
+                ? 'Soo geli buug PDF ah oo qalabkaaga ku jira ama qor buug waxbarasho si aad uga akhrido halkan.'
+                : 'Upload a PDF textbook from your device or compose a study book to read and annotate offline.'
+            }
+            actionLabel={isSo ? 'Ku Dar Buug ama PDF' : 'Add Book or PDF'}
+            onAction={() => setShowDeviceModal(true)}
+          />
+        ) : filteredBooks.length === 0 ? (
           <EmptyStateBox
             icon={<BookOpen className="w-5 h-5" />}
             title={isSo ? 'Buug lagama helin qaybtan' : 'No books match your filter'}
@@ -951,13 +1108,63 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
       {activeBook && activeChapter && (() => {
         const paper = READER_THEME_STYLES[readerTheme];
         const fontSpec = READER_FONT_SIZES[readerFontStep] ?? READER_FONT_SIZES[1];
+        const spacingClass = LINE_SPACING_CLASSES[readerLineSpacing] ?? LINE_SPACING_CLASSES.comfortable;
         const hasPrevChapter = selectedChapterIndex > 0;
         const hasNextChapter = selectedChapterIndex < activeBook.chapters.length - 1;
+        const isFullscreen = readerLayout === 'fullscreen';
+        const isExpanded = readerLayout === 'expanded';
+        const readingProgressPct = pdfProgress
+          ? Math.round((pdfProgress.page / Math.max(1, pdfProgress.total)) * 100)
+          : Math.round(((selectedChapterIndex + 1) / Math.max(1, activeBook.chapters.length)) * 100);
 
         return (
-          <div ref={readerRef} className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div
+            ref={readerRef}
+            className={
+              isFullscreen
+                ? `fixed inset-0 z-50 overflow-y-auto p-3 sm:p-6 transition-all duration-300 ${
+                    readerTheme === 'dark'
+                      ? 'bg-[#070E1D]'
+                      : readerTheme === 'sepia'
+                      ? 'bg-[#EFE4CC]'
+                      : 'bg-[#F8FAFC]'
+                  }`
+                : 'grid grid-cols-1 lg:grid-cols-12 gap-5 items-start transition-all duration-300'
+            }
+          >
             <article
-              className={`lg:col-span-8 rounded-[16px] border p-4 sm:p-8 transition-colors shadow-[0_2px_12px_rgba(16,35,75,0.05)] ${paper.container}`}
+              onTouchStart={(e) => {
+                if (e.touches.length !== 1) return;
+                chapterTouchStartRef.current = {
+                  x: e.touches[0].clientX,
+                  y: e.touches[0].clientY,
+                };
+              }}
+              onTouchEnd={(e) => {
+                if (!chapterTouchStartRef.current || e.changedTouches.length !== 1) {
+                  chapterTouchStartRef.current = null;
+                  return;
+                }
+                const sel = window.getSelection()?.toString().trim();
+                const dx = e.changedTouches[0].clientX - chapterTouchStartRef.current.x;
+                const dy = e.changedTouches[0].clientY - chapterTouchStartRef.current.y;
+                chapterTouchStartRef.current = null;
+                if (sel) return;
+                if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.45) {
+                  if (dx < 0 && hasNextChapter) {
+                    setSelectedChapterIndex((i) => Math.min(activeBook.chapters.length - 1, i + 1));
+                  } else if (dx > 0 && hasPrevChapter) {
+                    setSelectedChapterIndex((i) => Math.max(0, i - 1));
+                  }
+                }
+              }}
+              className={`${
+                isFullscreen
+                  ? 'max-w-5xl mx-auto min-h-[calc(100vh-2rem)]'
+                  : isExpanded
+                  ? 'lg:col-span-12'
+                  : 'lg:col-span-8'
+              } rounded-[16px] border p-4 sm:p-8 transition-all duration-300 shadow-[0_2px_12px_rgba(16,35,75,0.05)] ${paper.container}`}
             >
               <div className={`flex flex-wrap items-start justify-between gap-4 border-b pb-5 ${paper.divider}`}>
                 <div className="flex items-start gap-3.5 min-w-0 flex-1">
@@ -987,14 +1194,16 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
                         : paper.actionBtn
                     }`}
                   >
-                    <Heart className={`w-3.5 h-3.5 ${isActiveFavorited ? 'fill-current' : ''}`} />
-                    {isActiveFavorited
-                      ? isSo
-                        ? 'La Jecel Yahay'
-                        : 'Favorited'
-                      : isSo
-                      ? 'Calaamadee'
-                      : 'Favorite'}
+                    <Heart className={`w-3.5 h-3.5 shrink-0 ${isActiveFavorited ? 'fill-current' : ''}`} />
+                    <span className="hidden sm:inline">
+                      {isActiveFavorited
+                        ? isSo
+                          ? 'La Jecel Yahay'
+                          : 'Favorited'
+                        : isSo
+                        ? 'Calaamadee'
+                        : 'Favorite'}
+                    </span>
                   </button>
 
                   <button
@@ -1006,19 +1215,62 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
                         : paper.actionBtn
                     }`}
                   >
-                    {isDownloaded ? <Check className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
-                    {isDownloaded
-                      ? isSo
-                        ? 'Diyaar Offline'
-                        : 'Available Offline'
-                      : isSo
-                      ? 'Kaydi Offline'
-                      : 'Save Offline'}
+                    {isDownloaded ? <Check className="w-3.5 h-3.5 shrink-0" /> : <Download className="w-3.5 h-3.5 shrink-0" />}
+                    <span className="hidden sm:inline">
+                      {isDownloaded
+                        ? isSo
+                          ? 'Diyaar Offline'
+                          : 'Available Offline'
+                        : isSo
+                        ? 'Kaydi Offline'
+                        : 'Save Offline'}
+                    </span>
+                  </button>
+
+                  {!isFullscreen && (
+                    <button
+                      type="button"
+                      onClick={() => setReaderLayout((m) => (m === 'expanded' ? 'normal' : 'expanded'))}
+                      aria-label={isExpanded ? 'Normal reading layout' : 'Expand reading window'}
+                      className={`min-h-[36px] hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-xs font-bold border transition-colors ${paper.actionBtn}`}
+                    >
+                      {isExpanded ? <Minimize2 className="w-3.5 h-3.5 shrink-0" /> : <Maximize2 className="w-3.5 h-3.5 shrink-0" />}
+                      <span>{isExpanded ? (isSo ? 'Caadi' : 'Normal View') : isSo ? 'Ballari' : 'Expand'}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setReaderLayout((m) => (m === 'fullscreen' ? 'normal' : 'fullscreen'))}
+                    aria-label={isFullscreen ? 'Exit fullscreen reader' : 'Fullscreen reading mode'}
+                    className={`min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-xs font-bold border transition-colors ${
+                      isFullscreen
+                        ? 'bg-[#079B62] border-[#079B62] text-white'
+                        : paper.actionBtn
+                    }`}
+                  >
+                    {isFullscreen ? <Minimize2 className="w-3.5 h-3.5 shrink-0" /> : <Maximize2 className="w-3.5 h-3.5 shrink-0" />}
+                    <span>{isFullscreen ? (isSo ? 'Ka Bax' : 'Exit Fullscreen') : isSo ? 'Shaashad Buuxda' : 'Fullscreen'}</span>
                   </button>
                 </div>
               </div>
 
-              {/* Reader Paper Theme (White / Sepia / Dark) & Typography Controls */}
+              {/* Reading Progress Indicator */}
+              <div className="mt-3 flex items-center gap-3">
+                <div className="flex-1 h-1.5 rounded-full bg-slate-200 dark:bg-[#13203C] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[#079B62] transition-all duration-300"
+                    style={{ width: `${readingProgressPct}%` }}
+                  />
+                </div>
+                <span className={`font-mono text-[11px] font-bold tabular-nums shrink-0 ${paper.muted}`}>
+                  {pdfProgress
+                    ? `${isSo ? 'Bogga' : 'Page'} ${pdfProgress.page}/${pdfProgress.total} · ${readingProgressPct}%`
+                    : `${isSo ? 'Cutubka' : 'Ch'} ${selectedChapterIndex + 1}/${activeBook.chapters.length} · ${readingProgressPct}%`}
+                </span>
+              </div>
+
+              {/* Reader Paper Theme, Font, Line Spacing & Size Controls */}
               <div
                 className={`mt-4 rounded-[12px] border px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5 ${paper.toolbar}`}
               >
@@ -1041,9 +1293,9 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
                             : `${paper.actionBtn} bg-transparent`
                         }`}
                       >
-                        <span className={`w-3 h-3 rounded-full border ${spec.swatch}`} />
-                        {mode === 'white' && <Sun className="w-3 h-3 hidden sm:inline" />}
-                        {mode === 'dark' && <Moon className="w-3 h-3 hidden sm:inline" />}
+                        <span className={`w-3 h-3 rounded-full border ${spec.swatch} shrink-0`} />
+                        {mode === 'white' && <Sun className="w-3 h-3 hidden sm:inline shrink-0" />}
+                        {mode === 'dark' && <Moon className="w-3 h-3 hidden sm:inline shrink-0" />}
                         <span>{isSo ? spec.soLabel : spec.enLabel}</span>
                       </button>
                     );
@@ -1072,8 +1324,30 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
                     </button>
                   </div>
 
+                  {/* Line Spacing Selector */}
+                  <div className={`inline-flex items-center rounded-[7px] border p-0.5 ${paper.divider}`} role="group" aria-label="Line spacing">
+                    {(
+                      [
+                        { id: 'compact', label: '1.5x' },
+                        { id: 'comfortable', label: '1.8x' },
+                        { id: 'relaxed', label: '2.1x' },
+                      ] as const
+                    ).map((sp) => (
+                      <button
+                        key={sp.id}
+                        type="button"
+                        onClick={() => setReaderLineSpacing(sp.id)}
+                        className={`px-2 py-1 rounded-[5px] font-mono text-[11px] font-bold transition-colors ${
+                          readerLineSpacing === sp.id ? paper.chapterActive : paper.muted
+                        }`}
+                      >
+                        {sp.label}
+                      </button>
+                    ))}
+                  </div>
+
                   <div className={`inline-flex items-center gap-1 rounded-[7px] border px-1.5 py-0.5 ${paper.divider}`}>
-                    <Type className={`w-3.5 h-3.5 ${paper.muted}`} />
+                    <Type className={`w-3.5 h-3.5 shrink-0 ${paper.muted}`} />
                     <button
                       type="button"
                       onClick={() => setReaderFontStep((s) => Math.max(0, s - 1))}
@@ -1120,12 +1394,35 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
                   book={activeBook}
                   paperTheme={readerTheme}
                   language={language}
+                  initialPage={readerPositions.pdfPageByBook[activeBook.id] ?? 1}
+                  isFullscreen={isFullscreen}
+                  onPageChange={(page, total) => {
+                    setPdfProgress({ page, total });
+                    setReaderPositions((prev) => {
+                      const next: SavedReadingPositions = {
+                        lastBookId: activeBook.id,
+                        chapterByBook: prev.chapterByBook,
+                        pdfPageByBook: { ...prev.pdfPageByBook, [activeBook.id]: page },
+                      };
+                      try {
+                        localStorage.setItem(`hilaac_reader_pos_v1_${profile.uid}`, JSON.stringify(next));
+                      } catch {
+                        // ignore
+                      }
+                      return next;
+                    });
+                  }}
                   onSendTextToHighlight={(txt) => setHighlightText(txt)}
                 />
               )}
 
               {/* Editorial Reading Column */}
-              <div onMouseUp={handleSelectionGrab} className="mt-6 max-w-[66ch] mx-auto">
+              <div
+                onMouseUp={handleSelectionGrab}
+                className={`mt-6 mx-auto transition-all duration-300 ${
+                  isExpanded || isFullscreen ? 'max-w-[78ch]' : 'max-w-[66ch]'
+                }`}
+              >
                 <div className={`text-[11px] font-bold uppercase tracking-[0.12em] ${paper.accent}`}>
                   {isSo ? 'Cutubka' : 'Chapter'} {selectedChapterIndex + 1} / {activeBook.chapters.length} ·{' '}
                   {activeBook.subject}
@@ -1142,12 +1439,12 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
 
                 <div className={`mt-4 rounded-[10px] border px-3.5 py-2 text-xs ${paper.tipBox}`}>
                   {isSo
-                    ? 'Talo: Calaamadee tuduc kasta oo hoose si aad ugu kaydiso xusuus-qorkaaga.'
-                    : 'Tip: Highlight any sentence below to save it into your study annotations.'}
+                    ? 'Talo: Bidix/midig u jiid shaashadda ama adeegso fallaaraha keyboard-ka si aad u beddesho cutubyada.'
+                    : 'Tip: Highlight sentences to annotate. Swipe left/right or use arrow keys to turn chapters.'}
                 </div>
 
                 <div
-                  className={`mt-6 space-y-5 text-pretty ${fontSpec.bodyClass} ${paper.prose} ${
+                  className={`mt-6 space-y-5 text-pretty ${fontSpec.bodyClass} ${spacingClass} ${paper.prose} ${
                     readerFont === 'serif' ? 'font-reader-serif' : ''
                   }`}
                 >
@@ -1177,7 +1474,7 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
                       }}
                       className={`min-h-[38px] inline-flex items-center gap-1 px-3 py-2 rounded-[8px] border text-xs font-bold transition-colors disabled:opacity-40 ${paper.actionBtn}`}
                     >
-                      <ChevronLeft className="w-4 h-4" />
+                      <ChevronLeft className="w-4 h-4 shrink-0" />
                       <span className="hidden sm:inline">
                         {isSo ? 'Cutubkii Hore' : 'Previous Chapter'}
                       </span>
@@ -1199,15 +1496,16 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
                         {isSo ? 'Cutubka Xiga' : 'Next Chapter'}
                       </span>
                       <span className="sm:hidden">{isSo ? 'Xiga' : 'Next'}</span>
-                      <ChevronRight className="w-4 h-4" />
+                      <ChevronRight className="w-4 h-4 shrink-0" />
                     </button>
                   </div>
                 )}
               </div>
             </article>
 
-            {/* Annotation Tool Panel */}
-            <SectionCard className="lg:col-span-4 p-4 sm:p-5 space-y-5">
+            {/* Annotation Tool Panel (Hidden in Fullscreen for distraction-free reading) */}
+            {!isFullscreen && (
+              <SectionCard className={`${isExpanded ? 'lg:col-span-12' : 'lg:col-span-4'} p-4 sm:p-5 space-y-5`}>
               <div>
                 <div className="flex items-center gap-2">
                   <Highlighter className="w-4 h-4 text-[#F59E0B]" />
@@ -1327,6 +1625,7 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
                 )}
               </div>
             </SectionCard>
+            )}
           </div>
         );
       })()}

@@ -17,6 +17,9 @@ interface InAppPdfViewerProps {
   book: HealthBook;
   paperTheme: 'white' | 'sepia' | 'dark';
   language: AppLanguage;
+  initialPage?: number;
+  isFullscreen?: boolean;
+  onPageChange?: (page: number, totalPages: number) => void;
   onSendTextToHighlight?: (text: string) => void;
 }
 
@@ -40,12 +43,15 @@ export const InAppPdfViewer: React.FC<InAppPdfViewerProps> = ({
   book,
   paperTheme,
   language,
+  initialPage = 1,
+  isFullscreen = false,
+  onPageChange,
   onSendTextToHighlight,
 }) => {
   const isSo = language === 'so';
   const [pdfDoc, setPdfDoc] = useState<PdfDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
-  const [currentPage, setCurrentPage] = useState(1);
+  const [currentPage, setCurrentPage] = useState(Math.max(1, initialPage));
   const [scale, setScale] = useState(1.15);
   const [loadingDoc, setLoadingDoc] = useState(true);
   const [renderingPage, setRenderingPage] = useState(false);
@@ -55,6 +61,7 @@ export const InAppPdfViewer: React.FC<InAppPdfViewerProps> = ({
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -65,7 +72,6 @@ export const InAppPdfViewer: React.FC<InAppPdfViewerProps> = ({
       setLoadError(null);
       setPdfDoc(null);
       setNumPages(0);
-      setCurrentPage(1);
       setPageText('');
 
       try {
@@ -101,8 +107,12 @@ export const InAppPdfViewer: React.FC<InAppPdfViewerProps> = ({
           return;
         }
         loadedDoc = doc;
+        const total = doc.numPages || 1;
+        const clampedInitial = Math.min(total, Math.max(1, initialPage || 1));
         setPdfDoc(doc);
-        setNumPages(doc.numPages || 1);
+        setNumPages(total);
+        setCurrentPage(clampedInitial);
+        onPageChange?.(clampedInitial, total);
       } catch (err) {
         if (!cancelled) {
           setLoadError(
@@ -129,6 +139,12 @@ export const InAppPdfViewer: React.FC<InAppPdfViewerProps> = ({
       }
     };
   }, [book.id, book.pdfUrl, isSo]);
+
+  useEffect(() => {
+    if (numPages > 0) {
+      onPageChange?.(currentPage, numPages);
+    }
+  }, [currentPage, numPages]);
 
   useEffect(() => {
     let cancelled = false;
@@ -193,7 +209,33 @@ export const InAppPdfViewer: React.FC<InAppPdfViewerProps> = ({
         activeRenderTask.cancel();
       }
     };
-  }, [pdfDoc, currentPage, scale]);
+  }, [pdfDoc, currentPage, scale, isFullscreen]);
+
+  function handleTouchStart(e: React.TouchEvent<HTMLDivElement>) {
+    if (e.touches.length !== 1) return;
+    touchStartRef.current = {
+      x: e.touches[0].clientX,
+      y: e.touches[0].clientY,
+    };
+  }
+
+  function handleTouchEnd(e: React.TouchEvent<HTMLDivElement>) {
+    if (!touchStartRef.current || e.changedTouches.length !== 1 || numPages <= 1) {
+      touchStartRef.current = null;
+      return;
+    }
+    const dx = e.changedTouches[0].clientX - touchStartRef.current.x;
+    const dy = e.changedTouches[0].clientY - touchStartRef.current.y;
+    touchStartRef.current = null;
+
+    if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+      if (dx < 0 && currentPage < numPages) {
+        setCurrentPage((p) => Math.min(numPages, p + 1));
+      } else if (dx > 0 && currentPage > 1) {
+        setCurrentPage((p) => Math.max(1, p - 1));
+      }
+    }
+  }
 
   const barBg =
     paperTheme === 'dark'
@@ -217,13 +259,13 @@ export const InAppPdfViewer: React.FC<InAppPdfViewerProps> = ({
       : 'border-[#E2E8F0] bg-white text-[#10234B] hover:border-[#079B62]';
 
   return (
-    <div className="mt-5 space-y-3">
+    <div className="mt-4 space-y-3">
       {/* In-App PDF Controls Toolbar */}
       <div className={`rounded-[12px] border px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 ${barBg}`}>
         <div className="flex items-center gap-2">
           <FileText className="w-4 h-4 text-[#079B62] shrink-0" />
           <span className="text-xs font-extrabold">
-            {isSo ? 'Akhristaha PDF Gudaha App-ka' : 'In-App PDF Reader'}
+            {isSo ? 'Akhristaha PDF' : 'In-App PDF Reader'}
           </span>
           {numPages > 0 && (
             <span className="font-mono text-xs font-bold opacity-80 tabular-nums">
@@ -238,9 +280,9 @@ export const InAppPdfViewer: React.FC<InAppPdfViewerProps> = ({
             disabled={currentPage <= 1 || loadingDoc}
             onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
             aria-label={isSo ? 'Bogga hore' : 'Previous page'}
-            className={`min-h-[32px] px-2 rounded-[7px] border text-xs font-bold disabled:opacity-40 inline-flex items-center ${btnStyle}`}
+            className={`min-h-[34px] px-2.5 rounded-[7px] border text-xs font-bold disabled:opacity-40 inline-flex items-center ${btnStyle}`}
           >
-            <ChevronLeft className="w-4 h-4" />
+            <ChevronLeft className="w-4 h-4 shrink-0" />
           </button>
 
           <input
@@ -263,18 +305,18 @@ export const InAppPdfViewer: React.FC<InAppPdfViewerProps> = ({
             disabled={currentPage >= numPages || loadingDoc}
             onClick={() => setCurrentPage((p) => Math.min(numPages, p + 1))}
             aria-label={isSo ? 'Bogga xiga' : 'Next page'}
-            className={`min-h-[32px] px-2 rounded-[7px] border text-xs font-bold disabled:opacity-40 inline-flex items-center ${btnStyle}`}
+            className={`min-h-[34px] px-2.5 rounded-[7px] border text-xs font-bold disabled:opacity-40 inline-flex items-center ${btnStyle}`}
           >
-            <ChevronRight className="w-4 h-4" />
+            <ChevronRight className="w-4 h-4 shrink-0" />
           </button>
 
           <button
             type="button"
             onClick={() => setScale((s) => Math.max(0.7, Number((s - 0.15).toFixed(2))))}
             aria-label={isSo ? 'Yaree' : 'Zoom out'}
-            className={`min-h-[32px] px-2 rounded-[7px] border text-xs font-bold inline-flex items-center ${btnStyle}`}
+            className={`min-h-[34px] px-2 rounded-[7px] border text-xs font-bold inline-flex items-center ${btnStyle}`}
           >
-            <ZoomOut className="w-3.5 h-3.5" />
+            <ZoomOut className="w-3.5 h-3.5 shrink-0" />
           </button>
 
           <span className="font-mono text-[11px] font-bold px-1 tabular-nums">
@@ -285,16 +327,16 @@ export const InAppPdfViewer: React.FC<InAppPdfViewerProps> = ({
             type="button"
             onClick={() => setScale((s) => Math.min(2.0, Number((s + 0.15).toFixed(2))))}
             aria-label={isSo ? 'Weynee' : 'Zoom in'}
-            className={`min-h-[32px] px-2 rounded-[7px] border text-xs font-bold inline-flex items-center ${btnStyle}`}
+            className={`min-h-[34px] px-2 rounded-[7px] border text-xs font-bold inline-flex items-center ${btnStyle}`}
           >
-            <ZoomIn className="w-3.5 h-3.5" />
+            <ZoomIn className="w-3.5 h-3.5 shrink-0" />
           </button>
 
           {pageText && (
             <button
               type="button"
               onClick={() => setShowExtractedText(!showExtractedText)}
-              className={`min-h-[32px] px-2.5 rounded-[7px] border text-xs font-bold inline-flex items-center gap-1 ${btnStyle}`}
+              className={`min-h-[34px] px-2.5 rounded-[7px] border text-xs font-bold inline-flex items-center gap-1 ${btnStyle}`}
             >
               <span>{showExtractedText ? (isSo ? 'Qari Qoraalka' : 'Hide Text') : isSo ? 'Qoraalka Bogga' : 'Page Text'}</span>
             </button>
@@ -305,23 +347,27 @@ export const InAppPdfViewer: React.FC<InAppPdfViewerProps> = ({
               href={book.pdfUrl}
               download={`${book.title.replace(/[^a-z0-9]/gi, '_')}.pdf`}
               aria-label={isSo ? 'Soo dejiso PDF' : 'Download PDF Copy'}
-              className={`min-h-[32px] px-2.5 rounded-[7px] border text-xs font-bold inline-flex items-center gap-1 ${btnStyle}`}
+              className={`min-h-[34px] px-2.5 rounded-[7px] border text-xs font-bold inline-flex items-center gap-1 ${btnStyle}`}
             >
-              <Download className="w-3.5 h-3.5 text-[#079B62]" />
+              <Download className="w-3.5 h-3.5 text-[#079B62] shrink-0" />
               <span className="hidden sm:inline">PDF</span>
             </a>
           )}
         </div>
       </div>
 
-      {/* PDF Canvas Viewport */}
+      {/* PDF Canvas Viewport with Touch Swipe Navigation */}
       <div
         ref={containerRef}
-        className={`relative rounded-[14px] border p-3 overflow-auto max-h-[620px] flex justify-center ${frameBg}`}
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+        className={`relative rounded-[14px] border p-3 overflow-auto flex justify-center transition-all duration-300 ${
+          isFullscreen ? 'max-h-[calc(100vh-240px)] min-h-[55vh]' : 'max-h-[640px]'
+        } ${frameBg}`}
       >
         {loadingDoc ? (
-          <div className="py-20 flex flex-col items-center gap-2 text-xs font-semibold">
-            <Loader2 className="w-6 h-6 animate-spin text-[#079B62]" />
+          <div className="py-12 flex items-center justify-center gap-2.5 text-xs font-semibold text-[#475569] dark:text-slate-300">
+            <Loader2 className="w-4 h-4 animate-spin text-[#079B62] shrink-0" />
             <span>{isSo ? 'Furaya PDF-ka gudaha app-ka...' : 'Opening PDF inside app...'}</span>
           </div>
         ) : loadError ? (
@@ -334,7 +380,7 @@ export const InAppPdfViewer: React.FC<InAppPdfViewerProps> = ({
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[8px] bg-[#079B62] text-white text-xs font-bold"
               >
-                <Download className="w-3.5 h-3.5" />
+                <Download className="w-3.5 h-3.5 shrink-0" />
                 {isSo ? 'Soo Dejiso PDF' : 'Download PDF File'}
               </a>
             )}
@@ -353,12 +399,20 @@ export const InAppPdfViewer: React.FC<InAppPdfViewerProps> = ({
             />
             {renderingPage && (
               <div className="absolute top-2 right-2 rounded-md bg-[#10234B]/80 text-white px-2 py-1 text-[11px] font-bold flex items-center gap-1">
-                <Loader2 className="w-3 h-3 animate-spin" />
+                <Loader2 className="w-3 h-3 animate-spin shrink-0" />
               </div>
             )}
           </div>
         )}
       </div>
+
+      {numPages > 1 && (
+        <div className={`text-[11px] text-center opacity-75 ${paperTheme === 'dark' ? 'text-slate-400' : 'text-[#475569]'}`}>
+          {isSo
+            ? 'Bidix u jiid bogga xiga · Midig u jiid bogga hore'
+            : 'Swipe left for next page · Swipe right for previous page'}
+        </div>
+      )}
 
       {/* Extracted Selectable Text & Send to Highlight */}
       {showExtractedText && pageText && (
@@ -373,7 +427,7 @@ export const InAppPdfViewer: React.FC<InAppPdfViewerProps> = ({
                 onClick={() => onSendTextToHighlight(pageText.slice(0, 450))}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-[#079B62] text-white text-[11px] font-bold hover:bg-[#058152]"
               >
-                <Highlighter className="w-3 h-3" />
+                <Highlighter className="w-3 h-3 shrink-0" />
                 {isSo ? 'U Dir Xusuus-qorka' : 'Copy to Highlight'}
               </button>
             )}

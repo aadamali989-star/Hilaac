@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Code2, MessageCircle, Phone, Stethoscope } from 'lucide-react';
 import type { AppLanguage } from '../types';
+import { ResilientImage } from './UiPrimitives';
 
 interface DeveloperSectionProps {
   language?: AppLanguage;
@@ -16,7 +17,6 @@ export const DeveloperSection: React.FC<DeveloperSectionProps> = ({
   compact = false,
 }) => {
   const isSo = language === 'so';
-  const [imgFailed, setImgFailed] = useState(false);
 
   return (
     <section
@@ -29,29 +29,28 @@ export const DeveloperSection: React.FC<DeveloperSectionProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 sm:gap-6">
           <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4 min-w-0">
             <div className="relative shrink-0">
-              {!imgFailed ? (
-                <img
-                  src={DEVELOPER_PHOTO_SRC}
-                  alt="Dr. Adam Ali Mohamed"
-                  onError={() => setImgFailed(true)}
-                  className={`${
-                    compact ? 'w-20 h-20 sm:w-22 sm:h-22' : 'w-24 h-24 sm:w-28 sm:h-28'
-                  } rounded-[14px] object-cover object-top border-2 border-[#079B62] bg-[#F1F5F9] dark:bg-[#13203C] shadow-sm`}
-                />
-              ) : (
-                <div
-                  className={`${
-                    compact ? 'w-20 h-20 sm:w-22 sm:h-22' : 'w-24 h-24 sm:w-28 sm:h-28'
-                  } rounded-[14px] border-2 border-[#079B62] bg-[#10234B] text-white flex items-center justify-center font-display text-2xl font-extrabold`}
-                >
-                  AA
-                </div>
-              )}
+              <ResilientImage
+                src={DEVELOPER_PHOTO_SRC}
+                alt="Dr. Adam Ali Mohamed"
+                eager
+                className={`${
+                  compact ? 'w-20 h-20 sm:w-22 sm:h-22' : 'w-24 h-24 sm:w-28 sm:h-28'
+                } rounded-[14px] object-cover object-top border-2 border-[#079B62] bg-[#F1F5F9] dark:bg-[#13203C] shadow-sm`}
+                fallback={
+                  <div
+                    className={`${
+                      compact ? 'w-20 h-20 sm:w-22 sm:h-22' : 'w-24 h-24 sm:w-28 sm:h-28'
+                    } rounded-[14px] border-2 border-[#079B62] bg-[#10234B] text-white flex items-center justify-center font-display text-2xl font-extrabold`}
+                  >
+                    AA
+                  </div>
+                }
+              />
               <span
                 aria-hidden="true"
                 className="absolute -bottom-1.5 -right-1.5 w-7 h-7 rounded-[8px] bg-[#10234B] border-2 border-white dark:border-[#0D172B] text-[#F59E0B] flex items-center justify-center shadow-xs"
               >
-                <Code2 className="w-3.5 h-3.5" />
+                <Code2 className="w-3.5 h-3.5 shrink-0" />
               </span>
             </div>
 
@@ -80,7 +79,7 @@ export const DeveloperSection: React.FC<DeveloperSectionProps> = ({
 
               <div className="pt-0.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-semibold text-[#10234B] dark:text-slate-200">
                 <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
-                  <Phone className="w-3.5 h-3.5 text-[#F59E0B]" />
+                  <Phone className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
                   WhatsApp: {WHATSAPP_NUMBER_DISPLAY}
                 </span>
               </div>

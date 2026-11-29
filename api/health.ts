@@ -8,5 +8,9 @@ interface ApiResponse {
 }
 
 export default function handler(_req: ApiRequest, res: ApiResponse) {
-  res.status(200).json({ ok: true, service: 'hilaac-health-study-suite' });
+  res.status(200).json({
+    ok: true,
+    service: 'hilaac-health-study-suite',
+    aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+  });
 }

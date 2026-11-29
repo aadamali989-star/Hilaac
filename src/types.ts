@@ -47,6 +47,7 @@ export interface UserProfile {
   downloadedModules: string[];
   favoriteBooks: string[];
   isCloudSynced: boolean;
+  suspended?: boolean;
 }
 
 export interface TaskItem {
@@ -165,6 +166,21 @@ export interface MonitoredUserSummary {
   totalTasks: number;
   sessionsCount: number;
   joinedAtMs?: number;
+  suspended?: boolean;
+}
+
+export interface AppPlatformConfig {
+  id: string;
+  appName: string;
+  globalBannerText: string;
+  globalBannerType: 'info' | 'warning' | 'success';
+  maintenanceMode: boolean;
+  allowNewRegistrations: boolean;
+  enableAiTutor: boolean;
+  enableCommunity: boolean;
+  enableFlashcards: boolean;
+  enableBookUploads: boolean;
+  defaultLanguage: AppLanguage;
 }
 
 export interface AdminOwnerMeta {

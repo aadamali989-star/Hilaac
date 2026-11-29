@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Award,
   BellRing,
@@ -7,6 +7,7 @@ import {
   Clock,
   Flame,
   Heart,
+  Loader2,
   Megaphone,
   ShieldCheck,
   User,
@@ -14,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ActiveStudySession,
   AdminOwnerMeta,
   AppLanguage,
   HealthBook,
@@ -33,6 +35,86 @@ export const SectionCard: React.FC<{
   </section>
 );
 
+export const ResilientImage: React.FC<{
+  src?: string | null;
+  alt: string;
+  className?: string;
+  fallback: React.ReactNode;
+  eager?: boolean;
+}> = ({ src, alt, className = '', fallback, eager = false }) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (!src || failed) {
+    return <>{fallback}</>;
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      loading={eager ? 'eager' : 'lazy'}
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className={className}
+    />
+  );
+};
+
+export const TabLoadingFallback: React.FC = () => (
+  <div className="py-12 flex items-center justify-center gap-2.5 text-xs font-bold text-[#475569] dark:text-slate-300">
+    <Loader2 className="w-4 h-4 animate-spin text-[#079B62] shrink-0" />
+    <span>Loading...</span>
+  </div>
+);
+
+export function computeSessionElapsedSeconds(session: ActiveStudySession | null, nowMs = Date.now()): number {
+  if (!session) return 0;
+  const activeMs =
+    session.status === 'running' && session.lastStartedAtMs
+      ? session.accumulatedMs + Math.max(0, nowMs - session.lastStartedAtMs)
+      : session.accumulatedMs;
+  return Math.max(0, Math.floor(activeMs / 1000));
+}
+
+export function formatElapsedClock(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = safe % 60;
+  if (hrs > 0) {
+    return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export const LiveElapsedClock: React.FC<{
+  session: ActiveStudySession | null;
+  className?: string;
+}> = ({ session, className = '' }) => {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!session || session.status !== 'running') {
+      setNowMs(Date.now());
+      return;
+    }
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [session?.status, session?.lastStartedAtMs, session?.accumulatedMs]);
+
+  return (
+    <span className={`font-mono tabular-nums ${className}`}>
+      {formatElapsedClock(computeSessionElapsedSeconds(session, nowMs))}
+    </span>
+  );
+};
+
 export const PageHeroHeader: React.FC<{
   thumbSrc: string;
   thumbAlt: string;
@@ -41,25 +123,21 @@ export const PageHeroHeader: React.FC<{
   subtitle: string;
   rightSlot?: React.ReactNode;
 }> = ({ thumbSrc, thumbAlt, kicker, title, subtitle, rightSlot }) => {
-  const [imgErr, setImgErr] = useState(false);
-
   return (
     <SectionCard className="px-4 sm:px-6 py-4 sm:py-5">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex items-center gap-3.5 min-w-0">
-          {!imgErr ? (
-            <img
-              src={thumbSrc}
-              alt={thumbAlt}
-              referrerPolicy="no-referrer"
-              onError={() => setImgErr(true)}
-              className="w-12 h-12 sm:w-14 sm:h-14 rounded-[12px] object-cover border border-[#E2E8F0] dark:border-[#1E2E4D] shrink-0"
-            />
-          ) : (
-            <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-[12px] bg-[#10234B] text-white flex items-center justify-center shrink-0">
-              <BookOpen className="w-5 h-5 text-[#079B62]" />
-            </div>
-          )}
+          <ResilientImage
+            src={thumbSrc}
+            alt={thumbAlt}
+            eager
+            className="w-12 h-12 sm:w-14 sm:h-14 rounded-[12px] object-cover border border-[#E2E8F0] dark:border-[#1E2E4D] shrink-0"
+            fallback={
+              <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-[12px] bg-[#10234B] text-white flex items-center justify-center shrink-0">
+                <BookOpen className="w-5 h-5 text-[#079B62] shrink-0" />
+              </div>
+            }
+          />
           <div className="min-w-0">
             {kicker && (
               <div className="text-[11px] font-bold text-[#079B62] truncate">

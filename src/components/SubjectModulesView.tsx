@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { BookOpen } from 'lucide-react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -25,7 +26,7 @@ import {
 } from '../data/clinicalData';
 import type { AcademicSubject, ActiveStudySession, AppLanguage, StudyLog } from '../types';
 import { MedSvgIcon, OrganSvgIcon, SubjectEmblemSvg } from './ClinicalSvgs';
-import { EmptyStateBox, SectionCard } from './UiPrimitives';
+import { EmptyStateBox, LiveElapsedClock, ResilientImage, SectionCard } from './UiPrimitives';
 import thumbPharm from '../assets/images/thumb_pharmacology_kit_1795767006640.jpg';
 import thumbStudy from '../assets/images/thumb_clinical_study_1795767004787.jpg';
 
@@ -35,7 +36,6 @@ interface SubjectModulesViewProps {
   studyLogs: StudyLog[];
   language?: AppLanguage;
   activeStudySession: ActiveStudySession | null;
-  sessionElapsedSeconds: number;
   onStartStudySession: (subject: AcademicSubject, moduleTitle: string) => void;
   onPauseStudySession: () => void;
   onResumeStudySession: () => void;
@@ -101,7 +101,6 @@ export const SubjectModulesView: React.FC<SubjectModulesViewProps> = ({
   studyLogs,
   language = 'en',
   activeStudySession,
-  sessionElapsedSeconds,
   onStartStudySession,
   onPauseStudySession,
   onResumeStudySession,
@@ -197,9 +196,6 @@ export const SubjectModulesView: React.FC<SubjectModulesViewProps> = ({
   }, [opdSearch, opdCatFilter]);
 
   const banner = SUBJECT_BANNERS[activeSubject];
-  const displaySeconds = activeStudySession ? sessionElapsedSeconds : 0;
-  const mm = String(Math.floor(displaySeconds / 60)).padStart(2, '0');
-  const ss = String(displaySeconds % 60).padStart(2, '0');
 
   async function handleQuickLog(minutes: number) {
     await onLogReadingSession(activeSubject, `${activeSubject} Focused Cycle`, minutes);
@@ -304,10 +300,16 @@ export const SubjectModulesView: React.FC<SubjectModulesViewProps> = ({
       <SectionCard className="px-4 sm:px-6 py-4 sm:py-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
-            <img
+            <ResilientImage
               src={activeSubject === 'Pharmacology' ? thumbPharm : thumbStudy}
               alt={activeSubject}
+              eager
               className="w-12 h-12 sm:w-14 sm:h-14 rounded-[12px] object-cover border border-[#E2E8F0] dark:border-[#1E2E4D] shrink-0"
+              fallback={
+                <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-[12px] bg-[#10234B] text-white flex items-center justify-center shrink-0">
+                  <BookOpen className="w-5 h-5 text-[#079B62] shrink-0" />
+                </div>
+              }
             />
             <div className="space-y-0.5 min-w-0">
               <div className="text-[11px] font-bold text-[#079B62]">
@@ -324,7 +326,7 @@ export const SubjectModulesView: React.FC<SubjectModulesViewProps> = ({
 
           <div className="flex flex-wrap items-center gap-2 rounded-[10px] border border-[#E2E8F0] dark:border-[#1E2E4D] bg-[#F8FAFC] dark:bg-[#13203C] px-3 py-2 shrink-0">
             <div className="flex items-center gap-1.5 text-xs text-[#475569] dark:text-slate-300">
-              <Clock className="w-3.5 h-3.5 text-[#079B62]" />
+              <Clock className="w-3.5 h-3.5 text-[#079B62] shrink-0" />
               <span className="font-mono font-bold text-[#10234B] dark:text-white tabular-nums">
                 {subjectMinutes}m
               </span>
@@ -332,24 +334,23 @@ export const SubjectModulesView: React.FC<SubjectModulesViewProps> = ({
             <span className="text-[#E2E8F0] dark:text-[#1E2E4D]" aria-hidden="true">
               |
             </span>
-            <span
-              className={`font-mono text-sm font-bold tabular-nums ${
+            <LiveElapsedClock
+              session={activeStudySession}
+              className={`text-sm font-bold ${
                 activeStudySession?.status === 'paused'
                   ? 'text-[#B45309] dark:text-[#F59E0B]'
                   : activeStudySession?.status === 'running'
                   ? 'text-[#079B62]'
                   : 'text-[#10234B] dark:text-white'
               }`}
-            >
-              {mm}:{ss}
-            </span>
+            />
             {!activeStudySession ? (
               <button
                 type="button"
                 onClick={() => onStartStudySession(activeSubject, `${activeSubject} Study Session`)}
                 className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-[#079B62] hover:bg-[#058152] text-white text-xs font-bold whitespace-nowrap"
               >
-                <Play className="w-3.5 h-3.5" />
+                <Play className="w-3.5 h-3.5 shrink-0" />
                 {isSo ? 'Bilow' : 'Start Timer'}
               </button>
             ) : (
@@ -360,7 +361,7 @@ export const SubjectModulesView: React.FC<SubjectModulesViewProps> = ({
                     onClick={onPauseStudySession}
                     className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-[#F59E0B] hover:bg-[#D97706] text-[#10234B] text-xs font-bold whitespace-nowrap"
                   >
-                    <Pause className="w-3.5 h-3.5" />
+                    <Pause className="w-3.5 h-3.5 shrink-0" />
                     {isSo ? 'Haki' : 'Pause'}
                   </button>
                 ) : (
@@ -369,7 +370,7 @@ export const SubjectModulesView: React.FC<SubjectModulesViewProps> = ({
                     onClick={onResumeStudySession}
                     className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-[#079B62] hover:bg-[#058152] text-white text-xs font-bold whitespace-nowrap"
                   >
-                    <Play className="w-3.5 h-3.5" />
+                    <Play className="w-3.5 h-3.5 shrink-0" />
                     {isSo ? 'Sii Wad' : 'Resume'}
                   </button>
                 )}
@@ -378,7 +379,7 @@ export const SubjectModulesView: React.FC<SubjectModulesViewProps> = ({
                   onClick={onFinishStudySession}
                   className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] bg-[#10234B] hover:bg-[#091734] text-white text-xs font-bold whitespace-nowrap"
                 >
-                  <Square className="w-3.5 h-3.5" />
+                  <Square className="w-3.5 h-3.5 shrink-0" />
                   {isSo ? 'Dhammee' : 'Finish'}
                 </button>
               </>

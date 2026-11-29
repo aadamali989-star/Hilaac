@@ -43,7 +43,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
   const [aiHint, setAiHint] = useState<string | null>(null);
   const [loadingHint, setLoadingHint] = useState(false);
 
-  const nowIso = new Date().toISOString();
+  const nowIso = useMemo(() => new Date().toISOString(), [flashcards]);
 
   const filteredCards = useMemo(() => {
     const bySubj =
@@ -56,7 +56,10 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
   }, [flashcards, selectedSubject, showAllMode, nowIso]);
 
   const currentCard = filteredCards[cardIndex % Math.max(1, filteredCards.length)];
-  const dueCount = flashcards.filter((c) => c.nextReviewAt <= nowIso).length;
+  const dueCount = useMemo(
+    () => flashcards.filter((c) => c.nextReviewAt <= nowIso).length,
+    [flashcards, nowIso]
+  );
 
   async function handleGrade(quality: 1 | 3 | 4 | 5) {
     if (!currentCard) return;
@@ -232,7 +235,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                   disabled={loadingHint}
                   className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[9px] border border-[#E2E8F0] dark:border-[#1E2E4D] text-xs font-bold text-[#10234B] dark:text-slate-200 hover:border-[#F59E0B]"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-[#F59E0B]" />
+                  <Sparkles className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
                   {loadingHint
                     ? isSo
                       ? 'Fekeraya...'
@@ -248,7 +251,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
                     onClick={() => setFlipped(true)}
                     className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-[9px] bg-[#10234B] dark:bg-[#079B62] text-white text-xs font-bold hover:opacity-95"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
+                    <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                     {isSo ? 'Muuji Jawaabta' : 'Reveal Answer'}
                   </button>
                 ) : (
@@ -310,7 +313,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
         {/* Create Custom Spaced Repetition Flashcard */}
         <SectionCard className="lg:col-span-5 p-5">
           <div className="flex items-center gap-2 mb-3">
-            <Brain className="w-4 h-4 text-[#079B62]" />
+            <Brain className="w-4 h-4 text-[#079B62] shrink-0" />
             <h2 className="font-display text-base font-extrabold text-[#10234B] dark:text-white">
               {isSo ? 'Ku Dar Kaar Cusub' : 'Add Custom Flashcard'}
             </h2>
@@ -377,7 +380,7 @@ export const FlashcardsView: React.FC<FlashcardsViewProps> = ({
               type="submit"
               className="w-full min-h-[42px] inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-[9px] bg-[#079B62] hover:bg-[#058152] text-white text-xs font-bold transition-colors"
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-4 h-4 shrink-0" />
               {isSo ? 'Kaydi Kaarka' : 'Save Flashcard to Deck'}
             </button>
           </form>

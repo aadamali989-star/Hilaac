@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -16,6 +18,7 @@ import type { AppLanguage, UserRole } from '../types';
 import { HilaacLogo } from './ClinicalSvgs';
 import { DeveloperSection } from './DeveloperSection';
 import { PWAInstallButton } from './PWAInstallButton';
+import { ResilientImage } from './UiPrimitives';
 import welcomeHeroImg from '../assets/images/welcome_health_hero_1795714670970.jpg';
 import thumbStudy from '../assets/images/thumb_clinical_study_1795767004787.jpg';
 import thumbBooks from '../assets/images/thumb_medical_books_1795767006210.jpg';
@@ -24,6 +27,9 @@ import thumbNotes from '../assets/images/thumb_ai_notes_1795767030204.jpg';
 interface LoginViewProps {
   hasExistingAccounts: boolean;
   hasLocalAdmin: boolean;
+  appName?: string;
+  allowNewRegistrations?: boolean;
+  maintenanceMode?: boolean;
   onRegisterLocalAccount: (input: {
     fullName: string;
     username: string;
@@ -47,7 +53,10 @@ interface LoginViewProps {
 
 export const LoginView: React.FC<LoginViewProps> = ({
   hasExistingAccounts,
-  hasLocalAdmin,
+  hasLocalAdmin: _hasLocalAdmin,
+  appName = 'HILAAC',
+  allowNewRegistrations = true,
+  maintenanceMode = false,
   onRegisterLocalAccount,
   onSignInLocalAccount,
   onResetLocalPassword,
@@ -61,7 +70,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
 }) => {
   const isSo = language === 'so';
   const [authMode, setAuthMode] = useState<'register' | 'signin' | 'forgot'>(
-    hasExistingAccounts ? 'signin' : 'register'
+    hasExistingAccounts || !allowNewRegistrations ? 'signin' : 'register'
   );
   const [selectedRole, setSelectedRole] = useState<UserRole>('student');
   const [fullName, setFullName] = useState('');
@@ -71,7 +80,6 @@ export const LoginView: React.FC<LoginViewProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [successNote, setSuccessNote] = useState<string | null>(null);
-  const [imgFailed, setImgFailed] = useState(false);
 
   const registerRoles: { id: UserRole; label: string }[] = [
     { id: 'student', label: isSo ? 'Arday' : 'Student' },
@@ -147,7 +155,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
           <div className="flex items-center gap-2.5 min-w-0">
             <HilaacLogo size={34} />
             <span className="font-display font-extrabold text-sm sm:text-base tracking-tight text-[#10234B] dark:text-white whitespace-nowrap truncate">
-              HILAAC
+              {appName}
             </span>
           </div>
 
@@ -159,7 +167,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               aria-label="Switch language between Somali and English"
               className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[9px] border border-[#E2E8F0] dark:border-[#1E2E4D] bg-[#F8FAFC] dark:bg-[#13203C] text-xs font-bold text-[#10234B] dark:text-white hover:border-[#079B62] transition-colors whitespace-nowrap"
             >
-              <Languages className="w-3.5 h-3.5 text-[#079B62]" />
+              <Languages className="w-3.5 h-3.5 text-[#079B62] shrink-0" />
               <span>{isSo ? 'SO / EN' : 'EN / SO'}</span>
             </button>
             <button
@@ -168,7 +176,7 @@ export const LoginView: React.FC<LoginViewProps> = ({
               aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
               className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-[9px] border border-[#E2E8F0] dark:border-[#1E2E4D] bg-[#F8FAFC] dark:bg-[#13203C] text-xs font-bold text-[#10234B] dark:text-slate-200 hover:border-[#079B62] transition-colors whitespace-nowrap"
             >
-              {isDark ? <Sun className="w-3.5 h-3.5 text-[#F59E0B]" /> : <Moon className="w-3.5 h-3.5" />}
+              {isDark ? <Sun className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" /> : <Moon className="w-3.5 h-3.5 shrink-0" />}
               <span className="hidden sm:inline">
                 {isDark ? (isSo ? 'Iftiin' : 'Light') : isSo ? 'Madow' : 'Dark'}
               </span>
@@ -178,27 +186,36 @@ export const LoginView: React.FC<LoginViewProps> = ({
       </header>
 
       <main className="flex-1 flex flex-col items-center justify-center gap-4 p-3 sm:p-6">
+        {maintenanceMode && (
+          <div className="w-full max-w-5xl rounded-[12px] border border-[#F59E0B]/50 bg-[#FFFBEB] dark:bg-amber-950/40 px-4 py-2.5 flex items-center gap-2.5 text-xs font-semibold text-[#92400E] dark:text-amber-200">
+            <AlertTriangle className="w-4 h-4 text-[#F59E0B] shrink-0" />
+            <span>
+              {isSo
+                ? 'Nidaamka waxaa ku socda dayactir (Maintenance Mode). Maamulaha oo keliya ayaa geli kara hadda.'
+                : 'Maintenance mode is currently active. Only the platform administrator can access the workspace.'}
+            </span>
+          </div>
+        )}
+
         <div className="w-full max-w-5xl rounded-[18px] border border-[#E2E8F0] dark:border-[#1E2E4D] bg-white dark:bg-[#0D172B] shadow-[0_8px_30px_rgba(16,35,75,0.07)] overflow-hidden grid grid-cols-1 lg:grid-cols-12">
           {/* Welcome Medical Hero Panel */}
           <section className="lg:col-span-6 bg-[#10234B] text-white p-5 sm:p-7 flex flex-col justify-between gap-5 border-b lg:border-b-0 lg:border-r border-[#1E2E4D]">
             <div className="space-y-4">
               <div className="aspect-[16/9] sm:aspect-[16/10] w-full overflow-hidden rounded-[12px] border border-white/15 bg-[#091734]">
-                {!imgFailed ? (
-                  <img
-                    src={welcomeHeroImg}
-                    alt={isSo ? 'Ardayda caafimaadka Hilaac' : 'Medical student studying at Hilaac Health Center'}
-                    referrerPolicy="no-referrer"
-                    onError={() => setImgFailed(true)}
-                    className="h-full w-full object-cover"
-                  />
-                ) : (
-                  <div className="h-full w-full flex flex-col items-center justify-center p-6 text-center bg-[#091734]">
-                    <HilaacLogo size={52} inverted />
-                    <p className="mt-3 font-display text-sm font-bold text-white">
-                      HILAAC · Healthcare Learning Platform
-                    </p>
-                  </div>
-                )}
+                <ResilientImage
+                  src={welcomeHeroImg}
+                  alt={isSo ? 'Ardayda caafimaadka Hilaac' : 'Medical student studying at Hilaac Health Center'}
+                  eager
+                  className="h-full w-full object-cover"
+                  fallback={
+                    <div className="h-full w-full flex flex-col items-center justify-center p-6 text-center bg-[#091734]">
+                      <HilaacLogo size={52} inverted />
+                      <p className="mt-3 font-display text-sm font-bold text-white">
+                        {appName} · Healthcare Learning Platform
+                      </p>
+                    </div>
+                  }
+                />
               </div>
 
               <div className="space-y-2">
@@ -226,15 +243,20 @@ export const LoginView: React.FC<LoginViewProps> = ({
               {miniThumbs.map((item) => (
                 <div
                   key={item.label}
-                  className="rounded-[10px] border border-white/15 bg-[#091734]/85 p-2 flex items-center gap-2"
+                  className="rounded-[10px] border border-white/15 bg-[#091734]/85 p-2 flex items-center gap-2 min-w-0"
                 >
-                  <img
+                  <ResilientImage
                     src={item.img}
                     alt={item.label}
-                    referrerPolicy="no-referrer"
+                    eager
                     className="w-8 h-8 sm:w-9 sm:h-9 rounded-[7px] object-cover shrink-0 border border-white/15"
+                    fallback={
+                      <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-[7px] bg-[#10234B] border border-white/15 flex items-center justify-center shrink-0">
+                        <BookOpen className="w-4 h-4 text-[#079B62] shrink-0" />
+                      </div>
+                    }
                   />
-                  <span className="text-[11px] font-bold text-slate-100 leading-tight">
+                  <span className="text-[11px] font-bold text-slate-100 leading-tight truncate">
                     {item.label}
                   </span>
                 </div>
@@ -248,12 +270,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <div className="flex items-center gap-1.5 p-1 rounded-[10px] bg-[#F1F5F9] dark:bg-[#13203C] mb-4">
                 <button
                   type="button"
+                  disabled={!allowNewRegistrations}
                   onClick={() => {
+                    if (!allowNewRegistrations) return;
                     setAuthMode('register');
                     setLocalError(null);
                     setSuccessNote(null);
                   }}
-                  className={`flex-1 min-h-[38px] py-2 px-3 rounded-[8px] text-xs font-bold transition-colors whitespace-nowrap ${
+                  className={`flex-1 min-h-[38px] py-2 px-3 rounded-[8px] text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed ${
                     authMode === 'register'
                       ? 'bg-[#079B62] text-white shadow-xs'
                       : 'text-[#475569] dark:text-slate-300 hover:text-[#10234B] dark:hover:text-white'
@@ -325,6 +349,14 @@ export const LoginView: React.FC<LoginViewProps> = ({
               <div className="mt-3 rounded-[9px] border border-[#079B62]/40 bg-[#ECFDF5] dark:bg-emerald-950/40 p-2.5 text-xs font-semibold text-[#079B62] dark:text-emerald-300 flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>{successNote}</span>
+              </div>
+            )}
+
+            {!allowNewRegistrations && (
+              <div className="mt-3 rounded-[9px] border border-[#F59E0B]/40 bg-[#FFFBEB] dark:bg-amber-950/40 p-2.5 text-xs font-semibold text-[#92400E] dark:text-amber-200">
+                {isSo
+                  ? 'Diiwaangelinta cusub hadda waa la xiray maamulka. Isticmaal akoonkaagii hore.'
+                  : 'New account registrations are currently paused by the administrator. Existing members can sign in below.'}
               </div>
             )}
 

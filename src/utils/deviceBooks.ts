@@ -146,14 +146,14 @@ export async function readDeviceCoverImage(file: File): Promise<string> {
     reader.readAsDataURL(file);
   });
 
-  if (dataUrl.length <= 350_000) {
+  if (dataUrl.length <= 75_000) {
     return dataUrl;
   }
 
   return new Promise<string>((resolve) => {
     const img = new Image();
     img.onload = () => {
-      const maxWidth = 420;
+      const maxWidth = 360;
       const scale = Math.min(1, maxWidth / (img.width || maxWidth));
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(img.width * scale));
@@ -161,7 +161,7 @@ export async function readDeviceCoverImage(file: File): Promise<string> {
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
+        resolve(canvas.toDataURL('image/jpeg', 0.78));
       } else {
         resolve(dataUrl);
       }

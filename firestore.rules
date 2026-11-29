@@ -41,6 +41,35 @@ service cloud.firestore {
       );
     }
 
+    function isValidAppConfig(data, configId) {
+      return data.keys().hasAll([
+        'id', 'appName', 'globalBannerText', 'globalBannerType',
+        'maintenanceMode', 'allowNewRegistrations', 'enableAiTutor',
+        'enableCommunity', 'enableFlashcards', 'enableBookUploads',
+        'defaultLanguage', 'updatedByUid', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'appName', 'globalBannerText', 'globalBannerType',
+        'maintenanceMode', 'allowNewRegistrations', 'enableAiTutor',
+        'enableCommunity', 'enableFlashcards', 'enableBookUploads',
+        'defaultLanguage', 'updatedByUid', 'updatedAt'
+      ]) &&
+      data.id == configId &&
+      data.id == 'global' &&
+      data.appName is string && data.appName.size() >= 1 && data.appName.size() <= 80 &&
+      data.globalBannerText is string && data.globalBannerText.size() <= 300 &&
+      data.globalBannerType in ['info', 'warning', 'success'] &&
+      data.maintenanceMode is bool &&
+      data.allowNewRegistrations is bool &&
+      data.enableAiTutor is bool &&
+      data.enableCommunity is bool &&
+      data.enableFlashcards is bool &&
+      data.enableBookUploads is bool &&
+      data.defaultLanguage in ['en', 'so'] &&
+      data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+      data.updatedAt is timestamp;
+    }
+
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll([
         'uid', 'displayName', 'email', 'role', 'xp', 'streakDays',
@@ -48,7 +77,7 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'uid', 'displayName', 'email', 'role', 'xp', 'streakDays',
-        'studyMinutes', 'participationScore', 'downloadedModules', 'favoriteBooks', 'createdAt', 'updatedAt'
+        'studyMinutes', 'participationScore', 'downloadedModules', 'favoriteBooks', 'suspended', 'createdAt', 'updatedAt'
       ]) &&
       data.uid == userId &&
       data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
@@ -65,6 +94,7 @@ service cloud.firestore {
         data.favoriteBooks.size() <= 50 &&
         (data.favoriteBooks.size() == 0 || (data.favoriteBooks[0] is string && data.favoriteBooks[0].size() >= 1 && data.favoriteBooks[0].size() <= 128))
       )) &&
+      (!('suspended' in data) || data.suspended is bool) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -253,6 +283,17 @@ service cloud.firestore {
       allow get: if true;
     }
 
+    // Global platform controls managed strictly by Admin
+    match /appConfig/{configId} {
+      allow get: if isValidId(configId) && configId == 'global';
+      allow list: if false;
+      allow create, update: if isValidId(configId) && configId == 'global' && isAdmin() &&
+        isValidAppConfig(incoming(), configId) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(configId) && configId == 'global' && isAdmin();
+    }
+
     match /admins/{adminUid} {
       allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
       allow write: if false;
@@ -265,6 +306,7 @@ service cloud.firestore {
         isValidUserProfile(incoming(), userId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
+        !('suspended' in incoming()) &&
         (incoming().role in ['student', 'teacher'] || isAdmin());
       allow update: if isValidId(userId) && (isOwner(userId) || isAdmin()) &&
         isValidUserProfile(incoming(), userId) &&

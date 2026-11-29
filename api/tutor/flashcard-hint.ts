@@ -24,8 +24,24 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return;
   }
 
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(503).json({
+      error: 'GEMINI_API_KEY is not configured in Vercel Environment Variables.',
+      code: 'AI_NOT_CONFIGURED',
+    });
+    return;
+  }
+
   try {
-    const body = (req.body ?? {}) as { front?: unknown; back?: unknown; subject?: unknown };
+    let rawBody = req.body;
+    if (typeof rawBody === 'string') {
+      try {
+        rawBody = JSON.parse(rawBody);
+      } catch {
+        rawBody = {};
+      }
+    }
+    const body = (rawBody ?? {}) as { front?: unknown; back?: unknown; subject?: unknown };
     if (typeof body?.front !== 'string' || !body.front.trim()) {
       res.status(400).json({ error: 'Flashcard prompt is required.' });
       return;
@@ -37,7 +53,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       typeof body.subject === 'string' ? body.subject.trim().slice(0, 80) : 'Medical Sciences';
 
     const ai = getGeminiClient();
-    const modelsToTry = [process.env.GEMINI_MODEL || 'gemini-flash-latest', 'gemini-4-hydrogen'];
+    const modelsToTry = [process.env.GEMINI_MODEL || 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
     let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
     let lastModelError: unknown = null;
 

@@ -1,18 +1,25 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Ban,
   BellRing,
   BookPlus,
   Check,
   CheckCheck,
+  CheckCircle2,
+  Copy,
   Edit3,
+  ExternalLink,
   FileText,
   FileUp,
   ImagePlus,
   Loader2,
   Lock,
   Megaphone,
+  PackageCheck,
   Search,
   ShieldCheck,
+  SlidersHorizontal,
+  Smartphone,
   Trash2,
   UploadCloud,
   UserCheck,
@@ -24,10 +31,12 @@ import type {
   AdminOwnerMeta,
   Announcement,
   AppLanguage,
+  AppPlatformConfig,
   BookCoverColor,
   HealthBook,
   MonitoredUserSummary,
   RegistrationAlert,
+  StudyGroup,
   StudyLog,
   TaskItem,
   UserProfile,
@@ -44,8 +53,10 @@ interface AdminTeacherPanelViewProps {
   allUsers: UserProfile[];
   monitoredUsers: MonitoredUserSummary[];
   adminMeta: AdminOwnerMeta;
+  appConfig: AppPlatformConfig;
   announcements: Announcement[];
   books: HealthBook[];
+  studyGroups: StudyGroup[];
   tasks: TaskItem[];
   studyLogs: StudyLog[];
   registrationAlerts: RegistrationAlert[];
@@ -58,6 +69,7 @@ interface AdminTeacherPanelViewProps {
     dueDate: string;
     body: string;
   }) => Promise<void>;
+  onDeleteAnnouncement: (announcementId: string) => Promise<void>;
   onAddBook: (book: {
     title: string;
     author: string;
@@ -73,7 +85,11 @@ interface AdminTeacherPanelViewProps {
     chapterContent: string;
   }) => Promise<string | null>;
   onDeleteBook: (bookId: string) => Promise<void>;
+  onDeleteStudyGroup: (groupId: string) => Promise<void>;
   onUpdateUserRole: (targetUid: string, nextRole: UserRole) => Promise<void>;
+  onToggleUserSuspended: (targetUid: string, nextSuspended: boolean) => Promise<void>;
+  onDeleteUser: (targetUid: string, source: 'google' | 'device') => Promise<void>;
+  onSaveAppConfig: (next: Omit<AppPlatformConfig, 'id'>) => Promise<void>;
   onUpdateDisplayName: (nextName: string) => Promise<void>;
   onUpdateAdminMeta: (nextMeta: AdminOwnerMeta) => void;
 }
@@ -90,8 +106,10 @@ export const AdminTeacherPanelView: React.FC<AdminTeacherPanelViewProps> = ({
   allUsers,
   monitoredUsers,
   adminMeta,
+  appConfig,
   announcements,
   books,
+  studyGroups,
   tasks,
   studyLogs,
   registrationAlerts,
@@ -99,9 +117,14 @@ export const AdminTeacherPanelView: React.FC<AdminTeacherPanelViewProps> = ({
   onMarkAlertRead,
   onMarkAllAlertsRead,
   onPublishAnnouncement,
+  onDeleteAnnouncement,
   onAddBook,
   onDeleteBook,
+  onDeleteStudyGroup,
   onUpdateUserRole,
+  onToggleUserSuspended,
+  onDeleteUser,
+  onSaveAppConfig,
   onUpdateDisplayName,
   onUpdateAdminMeta,
 }) => {
@@ -143,6 +166,52 @@ export const AdminTeacherPanelView: React.FC<AdminTeacherPanelViewProps> = ({
   const [adminOrgDraft, setAdminOrgDraft] = useState(adminMeta.organization);
   const [adminBioDraft, setAdminBioDraft] = useState(adminMeta.bio);
   const [savingAdminProfile, setSavingAdminProfile] = useState(false);
+  const [copiedPwaUrl, setCopiedPwaUrl] = useState(false);
+  const [confirmDeleteUserUid, setConfirmDeleteUserUid] = useState<string | null>(null);
+
+  // Global App Controls Draft
+  const [cfgAppName, setCfgAppName] = useState(appConfig.appName);
+  const [cfgBannerText, setCfgBannerText] = useState(appConfig.globalBannerText);
+  const [cfgBannerType, setCfgBannerType] = useState<'info' | 'warning' | 'success'>(
+    appConfig.globalBannerType
+  );
+  const [cfgMaintenance, setCfgMaintenance] = useState(appConfig.maintenanceMode);
+  const [cfgAllowReg, setCfgAllowReg] = useState(appConfig.allowNewRegistrations);
+  const [cfgAiTutor, setCfgAiTutor] = useState(appConfig.enableAiTutor);
+  const [cfgCommunity, setCfgCommunity] = useState(appConfig.enableCommunity);
+  const [cfgFlashcards, setCfgFlashcards] = useState(appConfig.enableFlashcards);
+  const [cfgBookUploads, setCfgBookUploads] = useState(appConfig.enableBookUploads);
+  const [cfgDefaultLang, setCfgDefaultLang] = useState<AppLanguage>(appConfig.defaultLanguage);
+  const [savingAppConfig, setSavingAppConfig] = useState(false);
+
+  useEffect(() => {
+    setCfgAppName(appConfig.appName);
+    setCfgBannerText(appConfig.globalBannerText);
+    setCfgBannerType(appConfig.globalBannerType);
+    setCfgMaintenance(appConfig.maintenanceMode);
+    setCfgAllowReg(appConfig.allowNewRegistrations);
+    setCfgAiTutor(appConfig.enableAiTutor);
+    setCfgCommunity(appConfig.enableCommunity);
+    setCfgFlashcards(appConfig.enableFlashcards);
+    setCfgBookUploads(appConfig.enableBookUploads);
+    setCfgDefaultLang(appConfig.defaultLanguage);
+  }, [appConfig]);
+
+  const liveAppOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const pwaBuilderLaunchUrl = liveAppOrigin
+    ? `https://www.pwabuilder.com/?url=${encodeURIComponent(liveAppOrigin)}`
+    : 'https://www.pwabuilder.com';
+
+  async function handleCopyPwaUrl() {
+    if (!liveAppOrigin || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(liveAppOrigin);
+      setCopiedPwaUrl(true);
+      window.setTimeout(() => setCopiedPwaUrl(false), 2500);
+    } catch {
+      // Ignore clipboard failures in restricted frames
+    }
+  }
 
   const bookFileInputRef = useRef<HTMLInputElement | null>(null);
   const coverFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -397,6 +466,33 @@ export const AdminTeacherPanelView: React.FC<AdminTeacherPanelViewProps> = ({
     }
   }
 
+  async function handleSaveGlobalControls(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingAppConfig(true);
+    try {
+      await onSaveAppConfig({
+        appName: cfgAppName.trim().slice(0, 80) || 'Hilaac Health Center',
+        globalBannerText: cfgBannerText.trim().slice(0, 300),
+        globalBannerType: cfgBannerType,
+        maintenanceMode: cfgMaintenance,
+        allowNewRegistrations: cfgAllowReg,
+        enableAiTutor: cfgAiTutor,
+        enableCommunity: cfgCommunity,
+        enableFlashcards: cfgFlashcards,
+        enableBookUploads: cfgBookUploads,
+        defaultLanguage: cfgDefaultLang,
+      });
+      setNotice(
+        isSo
+          ? 'Xakamaynta guud ee App-ka waa la kaydiyay dhammaan isticmaalayaasha.'
+          : 'Global App Controls saved and synced across the platform.'
+      );
+      setTimeout(() => setNotice(null), 3500);
+    } finally {
+      setSavingAppConfig(false);
+    }
+  }
+
   if (!isAdmin) {
     return (
       <SectionCard className="p-8 text-center max-w-xl mx-auto space-y-3">
@@ -613,6 +709,162 @@ export const AdminTeacherPanelView: React.FC<AdminTeacherPanelViewProps> = ({
             </div>
           </form>
         )}
+      </SectionCard>
+
+      {/* Global App Controls (Single Admin Master Switchboard) */}
+      <SectionCard className="p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal className="w-4 h-4 text-[#079B62] shrink-0" />
+            <div>
+              <h2 className="font-display text-base font-extrabold text-[#10234B] dark:text-white">
+                {isSo ? 'Xakamaynta Guud ee App-ka' : 'Global App Controls'}
+              </h2>
+              <p className="text-[11px] text-[#475569] dark:text-slate-400">
+                {isSo
+                  ? 'Maamul dayactirka, diiwaangelinta cusub, qaybaha shaqaynaya, iyo fariinta guud.'
+                  : 'Control maintenance mode, sign-ups, active modules, default language, and global broadcast banner.'}
+              </p>
+            </div>
+          </div>
+          {cfgMaintenance && (
+            <span className="px-2.5 py-1 rounded-md bg-amber-100 dark:bg-amber-950/60 text-[#B45309] dark:text-[#F59E0B] text-[11px] font-extrabold">
+              {isSo ? 'Maintenance Active' : 'Maintenance Mode On'}
+            </span>
+          )}
+        </div>
+
+        <form onSubmit={handleSaveGlobalControls} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-bold text-[#10234B] dark:text-slate-200 mb-1">
+                {isSo ? 'Magaca Madasha' : 'Platform Name'}
+              </label>
+              <input
+                type="text"
+                required
+                minLength={1}
+                maxLength={80}
+                value={cfgAppName}
+                onChange={(e) => setCfgAppName(e.target.value)}
+                className="w-full rounded-[9px] border border-[#E2E8F0] dark:border-[#1E2E4D] bg-[#F8FAFC] dark:bg-[#13203C] px-3 py-2 text-xs text-[#10234B] dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-[#10234B] dark:text-slate-200 mb-1">
+                {isSo ? 'Luuqadda Aasaasiga ah' : 'Default Language'}
+              </label>
+              <select
+                value={cfgDefaultLang}
+                onChange={(e) => setCfgDefaultLang(e.target.value as AppLanguage)}
+                className="w-full rounded-[9px] border border-[#E2E8F0] dark:border-[#1E2E4D] bg-[#F8FAFC] dark:bg-[#13203C] px-3 py-2 text-xs font-semibold text-[#10234B] dark:text-white"
+              >
+                <option value="en">English (EN)</option>
+                <option value="so">Soomaali (SO)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <div className="sm:col-span-3">
+              <label className="block text-[11px] font-bold text-[#10234B] dark:text-slate-200 mb-1">
+                {isSo ? 'Fariinta Guud ee Dhammaan Isticmaalayaasha' : 'Global Broadcast Banner (Optional)'}
+              </label>
+              <input
+                type="text"
+                maxLength={300}
+                value={cfgBannerText}
+                onChange={(e) => setCfgBannerText(e.target.value)}
+                placeholder={
+                  isSo
+                    ? 'Qor fariin u muuqanaysa ardayda & macallimiinta (banaan ka tag si aad u qariso)...'
+                    : 'Message displayed at the top for all users (leave blank to hide)...'
+                }
+                className="w-full rounded-[9px] border border-[#E2E8F0] dark:border-[#1E2E4D] bg-[#F8FAFC] dark:bg-[#13203C] px-3 py-2 text-xs text-[#10234B] dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-[#10234B] dark:text-slate-200 mb-1">
+                {isSo ? 'Nooca Fariinta' : 'Banner Style'}
+              </label>
+              <select
+                value={cfgBannerType}
+                onChange={(e) => setCfgBannerType(e.target.value as 'info' | 'warning' | 'success')}
+                className="w-full rounded-[9px] border border-[#E2E8F0] dark:border-[#1E2E4D] bg-[#F8FAFC] dark:bg-[#13203C] px-3 py-2 text-xs font-semibold text-[#10234B] dark:text-white"
+              >
+                <option value="info">{isSo ? 'Xog (Navy)' : 'Info (Navy)'}</option>
+                <option value="success">{isSo ? 'Guul (Cagaar)' : 'Success (Green)'}</option>
+                <option value="warning">{isSo ? 'Digniin (Jaalle)' : 'Warning (Amber)'}</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {(
+              [
+                {
+                  checked: cfgMaintenance,
+                  onChange: setCfgMaintenance,
+                  label: isSo ? 'Xaaladda Dayactirka (Maintenance)' : 'Maintenance Mode (Admin Only)',
+                },
+                {
+                  checked: cfgAllowReg,
+                  onChange: setCfgAllowReg,
+                  label: isSo ? 'Oggolow Diiwaangelin Cusub' : 'Allow New Registrations',
+                },
+                {
+                  checked: cfgAiTutor,
+                  onChange: setCfgAiTutor,
+                  label: isSo ? 'Daar Macallinka AI' : 'Enable AI Teacher',
+                },
+                {
+                  checked: cfgCommunity,
+                  onChange: setCfgCommunity,
+                  label: isSo ? 'Daar Kooxaha Waxbarashada' : 'Enable Study Groups',
+                },
+                {
+                  checked: cfgFlashcards,
+                  onChange: setCfgFlashcards,
+                  label: isSo ? 'Daar Kaararka Xusuusta' : 'Enable Flashcards',
+                },
+                {
+                  checked: cfgBookUploads,
+                  onChange: setCfgBookUploads,
+                  label: isSo ? 'Oggolow Gelinta Buugaagta' : 'Allow Book Uploads',
+                },
+              ] as const
+            ).map((toggle) => (
+              <label
+                key={toggle.label}
+                className="flex items-center justify-between gap-2 rounded-[9px] border border-[#E2E8F0] dark:border-[#1E2E4D] bg-[#F8FAFC] dark:bg-[#13203C] px-3 py-2.5 text-xs font-bold text-[#10234B] dark:text-slate-200 cursor-pointer"
+              >
+                <span className="truncate">{toggle.label}</span>
+                <input
+                  type="checkbox"
+                  checked={toggle.checked}
+                  onChange={(e) => toggle.onChange(e.target.checked)}
+                  className="h-4 w-4 accent-[#079B62] shrink-0"
+                />
+              </label>
+            ))}
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={savingAppConfig}
+              className="min-h-[40px] px-4 py-2 rounded-[9px] bg-[#079B62] hover:bg-[#058152] text-white text-xs font-bold disabled:opacity-50"
+            >
+              {savingAppConfig
+                ? isSo
+                  ? 'Kaydinaya...'
+                  : 'Saving...'
+                : isSo
+                ? 'Kaydi Xakamaynta Guud'
+                : 'Save Global Controls'}
+            </button>
+          </div>
+        </form>
       </SectionCard>
 
       {/* New User Registration Alerts Feed */}
@@ -1139,12 +1391,22 @@ export const AdminTeacherPanelView: React.FC<AdminTeacherPanelViewProps> = ({
               {announcements.map((a, idx) => (
                 <div
                   key={`${a.id || 'ann'}_${idx}`}
-                  className="text-xs border-b border-[#E2E8F0]/70 dark:border-[#1E2E4D] pb-2 last:border-b-0"
+                  className="flex items-start justify-between gap-2 text-xs border-b border-[#E2E8F0]/70 dark:border-[#1E2E4D] pb-2 last:border-b-0"
                 >
-                  <div className="font-bold text-[#10234B] dark:text-white">{a.title}</div>
-                  <div className="text-[#475569] dark:text-slate-400">
-                    {a.subject} {a.dueDate ? `· ${isSo ? 'Waqtiga' : 'Due'} ${a.dueDate}` : ''}
+                  <div className="min-w-0">
+                    <div className="font-bold text-[#10234B] dark:text-white truncate">{a.title}</div>
+                    <div className="text-[#475569] dark:text-slate-400">
+                      {a.subject} {a.dueDate ? `· ${isSo ? 'Waqtiga' : 'Due'} ${a.dueDate}` : ''}
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => void onDeleteAnnouncement(a.id)}
+                    aria-label={`${isSo ? 'Tirtir' : 'Delete'} ${a.title}`}
+                    className="p-1 text-slate-400 hover:text-red-600 dark:hover:text-red-400 shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  </button>
                 </div>
               ))}
             </div>
@@ -1270,25 +1532,36 @@ export const AdminTeacherPanelView: React.FC<AdminTeacherPanelViewProps> = ({
               />
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs min-w-[540px]">
+                <table className="w-full text-left border-collapse text-xs min-w-[640px]">
                   <thead>
                     <tr className="border-b border-[#E2E8F0] dark:border-[#1E2E4D] text-[#475569] dark:text-slate-400">
                       <th className="py-2 pr-3 font-bold">{isSo ? 'Isticmaalaha' : 'User'}</th>
                       <th className="py-2 pr-3 font-bold">{isSo ? 'Nooca' : 'Source'}</th>
                       <th className="py-2 pr-3 font-bold">XP / {isSo ? 'Waqti' : 'Study'}</th>
                       <th className="py-2 pr-3 font-bold">{isSo ? 'Hawlo' : 'Tasks'}</th>
-                      <th className="py-2 font-bold">{isSo ? 'Doorka' : 'Role'}</th>
+                      <th className="py-2 pr-3 font-bold">{isSo ? 'Doorka' : 'Role'}</th>
+                      <th className="py-2 font-bold text-right">{isSo ? 'Maamul' : 'Actions'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E2E8F0]/70 dark:divide-[#1E2E4D]">
                     {filteredTrackedUsers.map((u, idx) => {
                       const isSingleOwnerRow =
                         u.email.toLowerCase() === SINGLE_ADMIN_EMAIL || u.role === 'admin';
+                      const isSuspended = Boolean(u.suspended);
+                      const awaitingDeleteConfirm = confirmDeleteUserUid === u.uid;
                       return (
-                        <tr key={`${u.uid || 'user'}_${idx}`}>
+                        <tr
+                          key={`${u.uid || 'user'}_${idx}`}
+                          className={isSuspended ? 'bg-red-50/60 dark:bg-red-950/20' : ''}
+                        >
                           <td className="py-2.5 pr-3">
-                            <div className="font-bold text-[#10234B] dark:text-white">
-                              {u.displayName}
+                            <div className="flex flex-wrap items-center gap-1.5 font-bold text-[#10234B] dark:text-white">
+                              <span>{u.displayName}</span>
+                              {isSuspended && (
+                                <span className="px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-900/60 text-red-700 dark:text-red-200 text-[10px] font-extrabold uppercase">
+                                  {isSo ? 'Xayiran' : 'Suspended'}
+                                </span>
+                              )}
                             </div>
                             <div className="text-[11px] text-[#475569] dark:text-slate-400 truncate max-w-[190px]">
                               {u.email}
@@ -1317,10 +1590,10 @@ export const AdminTeacherPanelView: React.FC<AdminTeacherPanelViewProps> = ({
                           <td className="py-2.5 pr-3 font-mono tabular-nums text-[#10234B] dark:text-slate-200">
                             {u.completedTasks}/{u.totalTasks}
                           </td>
-                          <td className="py-2.5">
+                          <td className="py-2.5 pr-3">
                             {isSingleOwnerRow ? (
                               <span className="inline-flex items-center gap-1 px-2 py-1 rounded-[7px] bg-[#10234B] text-[#FDE68A] text-[10px] font-extrabold">
-                                <ShieldCheck className="w-3 h-3 text-[#F59E0B]" />
+                                <ShieldCheck className="w-3 h-3 text-[#F59E0B] shrink-0" />
                                 {isSo ? 'Maamule (1/1)' : 'Single Owner'}
                               </span>
                             ) : (
@@ -1335,6 +1608,66 @@ export const AdminTeacherPanelView: React.FC<AdminTeacherPanelViewProps> = ({
                               </select>
                             )}
                           </td>
+                          <td className="py-2.5 text-right">
+                            {!isSingleOwnerRow && (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => void onToggleUserSuspended(u.uid, !isSuspended)}
+                                  title={
+                                    isSuspended
+                                      ? isSo
+                                        ? 'Dib u fur akoonka'
+                                        : 'Reactivate account'
+                                      : isSo
+                                      ? 'Xayir akoonka'
+                                      : 'Suspend account'
+                                  }
+                                  className={`min-h-[28px] inline-flex items-center gap-1 px-2 py-1 rounded-[7px] text-[11px] font-bold border ${
+                                    isSuspended
+                                      ? 'border-[#079B62] text-[#079B62] hover:bg-[#ECFDF5]'
+                                      : 'border-amber-400/60 text-[#B45309] dark:text-[#F59E0B] hover:bg-amber-50 dark:hover:bg-amber-950/30'
+                                  }`}
+                                >
+                                  {isSuspended ? (
+                                    <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                  ) : (
+                                    <Ban className="w-3 h-3 shrink-0" />
+                                  )}
+                                  <span>
+                                    {isSuspended
+                                      ? isSo
+                                        ? 'Fur'
+                                        : 'Activate'
+                                      : isSo
+                                      ? 'Xayir'
+                                      : 'Suspend'}
+                                  </span>
+                                </button>
+                                {awaitingDeleteConfirm ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConfirmDeleteUserUid(null);
+                                      void onDeleteUser(u.uid, u.source);
+                                    }}
+                                    className="min-h-[28px] px-2 py-1 rounded-[7px] bg-red-600 text-white text-[11px] font-bold"
+                                  >
+                                    {isSo ? 'Hubi?' : 'Confirm?'}
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteUserUid(u.uid)}
+                                    aria-label={`${isSo ? 'Tirtir' : 'Delete'} ${u.displayName}`}
+                                    className="min-h-[28px] min-w-[28px] inline-flex items-center justify-center rounded-[7px] border border-[#E2E8F0] dark:border-[#1E2E4D] text-slate-400 hover:text-red-600 dark:hover:text-red-400"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </td>
                         </tr>
                       );
                     })}
@@ -1343,8 +1676,133 @@ export const AdminTeacherPanelView: React.FC<AdminTeacherPanelViewProps> = ({
               </div>
             )}
           </SectionCard>
+
+          {/* Study Groups Moderation */}
+          <SectionCard className="p-4 sm:p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-[#079B62] shrink-0" />
+                <h2 className="font-display text-base font-extrabold text-[#10234B] dark:text-white">
+                  {isSo ? 'Maamulka Kooxaha Waxbarashada' : 'Study Groups Moderation'} ({studyGroups.length})
+                </h2>
+              </div>
+            </div>
+            {studyGroups.length === 0 ? (
+              <p className="text-xs text-[#475569] dark:text-slate-400">
+                {isSo ? 'Kooxo waxbarasho ma jiraan hadda.' : 'No active study groups.'}
+              </p>
+            ) : (
+              <div className="divide-y divide-[#E2E8F0]/70 dark:divide-[#1E2E4D]">
+                {studyGroups.map((grp) => (
+                  <div key={grp.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-bold text-[#10234B] dark:text-white truncate">{grp.name}</div>
+                      <div className="text-[#475569] dark:text-slate-400 truncate">
+                        {grp.subject} · {grp.memberCount} {isSo ? 'xubnood' : 'members'} · {grp.createdByName}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void onDeleteStudyGroup(grp.id)}
+                      aria-label={`${isSo ? 'Tirtir' : 'Delete'} ${grp.name}`}
+                      className="min-h-[30px] inline-flex items-center gap-1 px-2.5 py-1 rounded-[7px] border border-[#E2E8F0] dark:border-[#1E2E4D] text-slate-500 hover:text-red-600 dark:hover:text-red-400 shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{isSo ? 'Tirtir' : 'Delete'}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </SectionCard>
         </section>
       </div>
+
+      {/* Admin-only PWABuilder Packaging & App Download Readiness */}
+      <SectionCard className="p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <PackageCheck className="w-4 h-4 text-[#079B62]" />
+            <div>
+              <h2 className="font-display text-base font-extrabold text-[#10234B] dark:text-white">
+                {isSo
+                  ? 'PWABuilder & Soo Dejinta App-ka (APK / Windows / iOS)'
+                  : 'PWABuilder & Downloadable App Packaging (APK / MSIX / iOS)'}
+              </h2>
+              <p className="text-[11px] text-[#475569] dark:text-slate-400">
+                {isSo
+                  ? 'App-ka waa loo diyaariyay PWABuilder si looga soo saaro Android APK iyo Windows/iOS.'
+                  : 'Manifest, Service Worker, icons, screenshots, and assetlinks.json are configured for PWABuilder.'}
+              </p>
+            </div>
+          </div>
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#ECFDF5] dark:bg-emerald-950/40 text-[#079B62] text-[11px] font-extrabold">
+            <PackageCheck className="w-3.5 h-3.5" />
+            {isSo ? 'Diyaar u ah PWABuilder' : 'PWABuilder Ready'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-center">
+          <div className="lg:col-span-7 space-y-2.5 text-xs text-[#475569] dark:text-slate-300">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {[
+                { label: 'Manifest + Shortcuts', ok: true },
+                { label: 'Service Worker (Offline)', ok: true },
+                { label: '192/512 + Maskable', ok: true },
+                { label: 'Wide & Mobile Screens', ok: true },
+              ].map((item) => (
+                <div
+                  key={item.label}
+                  className="rounded-[9px] border border-[#E2E8F0] dark:border-[#1E2E4D] bg-[#F8FAFC] dark:bg-[#13203C] px-2.5 py-2 flex items-center gap-1.5"
+                >
+                  <Check className="w-3.5 h-3.5 text-[#079B62] shrink-0" />
+                  <span className="text-[11px] font-bold text-[#10234B] dark:text-white truncate">
+                    {item.label}
+                  </span>
+                </div>
+              ))}
+            </div>
+            <p className="leading-relaxed">
+              {isSo
+                ? '1) Publish ku samee Netlify ama Vercel. 2) Guji badhanka "Fur PWABuilder" si uu url-kaaga ugu shubo PWABuilder.com, kadib dooro Package for Stores → Android (APK) ama Windows si aad u soo dejisato.'
+                : '1) Publish your latest changes to Netlify or Vercel. 2) Click "Open in PWABuilder" to analyze your live URL and download Android APK/AAB, Windows MSIX, or iOS packages.'}
+            </p>
+            <div className="text-[11px] font-mono text-[#10234B] dark:text-slate-300 bg-[#F8FAFC] dark:bg-[#13203C] border border-[#E2E8F0] dark:border-[#1E2E4D] rounded-[8px] px-3 py-1.5 truncate">
+              {liveAppOrigin || 'https://your-site.netlify.app'}
+            </div>
+          </div>
+
+          <div className="lg:col-span-5 flex flex-col sm:flex-row lg:flex-col gap-2">
+            <a
+              href={pwaBuilderLaunchUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[40px] px-4 py-2 rounded-[9px] bg-[#079B62] hover:bg-[#058152] text-white text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors"
+            >
+              <Smartphone className="w-4 h-4 shrink-0" />
+              <span>{isSo ? 'Fur PWABuilder (Soo Deji APK)' : 'Open in PWABuilder (Package App)'}</span>
+              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+            </a>
+            <button
+              type="button"
+              onClick={handleCopyPwaUrl}
+              className="min-h-[38px] px-4 py-2 rounded-[9px] border border-[#E2E8F0] dark:border-[#1E2E4D] bg-[#F8FAFC] dark:bg-[#13203C] text-[#10234B] dark:text-white hover:border-[#079B62] text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors"
+            >
+              {copiedPwaUrl ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-[#079B62]" />
+                  <span>{isSo ? 'URL waa la koobiyay' : 'Site URL Copied'}</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5 text-[#079B62]" />
+                  <span>{isSo ? 'Koobi URL-ka Websaydhka' : 'Copy Site URL for PWABuilder'}</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      </SectionCard>
     </div>
   );
 };

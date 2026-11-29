@@ -31,7 +31,7 @@ import type {
   UserProfile,
 } from '../types';
 import { SubjectEmblemSvg } from './ClinicalSvgs';
-import { EmptyStateBox, SectionCard } from './UiPrimitives';
+import { EmptyStateBox, ResilientImage, SectionCard } from './UiPrimitives';
 import welcomeHeroImg from '../assets/images/welcome_health_hero_1795714670970.jpg';
 import thumbPharm from '../assets/images/thumb_pharmacology_kit_1795767006640.jpg';
 import thumbBooks from '../assets/images/thumb_medical_books_1795767006210.jpg';
@@ -150,7 +150,7 @@ export const DashboardAndTasksView: React.FC<DashboardAndTasksViewProps> = ({
   const [utilityTab, setUtilityTab] = useState<'alerts' | 'apps'>('alerts');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  const nowMs = Date.now();
+  const nowMs = useMemo(() => Date.now(), [tasks]);
 
   const taskCounts = useMemo(() => {
     let pending = 0;
@@ -349,10 +349,16 @@ export const DashboardAndTasksView: React.FC<DashboardAndTasksViewProps> = ({
       <SectionCard className="px-4 sm:px-6 py-4 sm:py-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
-            <img
+            <ResilientImage
               src={welcomeHeroImg}
               alt="Hilaac Healthcare Learning Platform"
+              eager
               className="w-14 h-14 sm:w-20 sm:h-16 rounded-[12px] object-cover border border-[#E2E8F0] dark:border-[#1E2E4D] shrink-0"
+              fallback={
+                <div className="w-14 h-14 sm:w-20 sm:h-16 rounded-[12px] bg-[#10234B] text-white flex items-center justify-center shrink-0">
+                  <BookOpen className="w-6 h-6 text-[#079B62] shrink-0" />
+                </div>
+              }
             />
             <div className="min-w-0">
               <p className="text-[11px] font-bold text-[#079B62] truncate">
@@ -548,10 +554,16 @@ export const DashboardAndTasksView: React.FC<DashboardAndTasksViewProps> = ({
             onClick={() => onNavigateTab(item.tab)}
             className="group text-left rounded-[14px] border border-[#E2E8F0] dark:border-[#1E2E4D] bg-white dark:bg-[#0D172B] p-3.5 shadow-[0_1px_3px_rgba(16,35,75,0.04)] hover:border-[#079B62] transition-colors flex items-center gap-3 min-h-[74px]"
           >
-            <img
+            <ResilientImage
               src={item.thumb}
               alt={item.label}
+              eager
               className="w-12 h-12 rounded-[10px] object-cover border border-[#E2E8F0] dark:border-[#1E2E4D] shrink-0"
+              fallback={
+                <div className="w-12 h-12 rounded-[10px] bg-[#10234B] text-white flex items-center justify-center shrink-0">
+                  <BookOpen className="w-5 h-5 text-[#079B62] shrink-0" />
+                </div>
+              }
             />
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between gap-1.5">
@@ -1056,27 +1068,44 @@ export const DashboardAndTasksView: React.FC<DashboardAndTasksViewProps> = ({
                       : 'Save books to study without internet.'}
                   </p>
                   <div className="mt-2.5 divide-y divide-[#E2E8F0]/70 dark:divide-[#1E2E4D]">
-                    {books.map((book) => {
-                      const saved = profile.downloadedModules.includes(book.id);
-                      return (
-                        <div key={book.id} className="py-2 flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-[#10234B] dark:text-white truncate">
-                            {book.title}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => onToggleDownloadBook(book.id)}
-                            className={`px-2.5 py-1 rounded-[7px] text-[11px] font-bold whitespace-nowrap shrink-0 ${
-                              saved
-                                ? 'bg-[#ECFDF5] dark:bg-emerald-950/60 text-[#079B62] dark:text-emerald-300 border border-[#079B62]/40'
-                                : 'border border-[#E2E8F0] dark:border-[#1E2E4D] text-[#10234B] dark:text-slate-200 hover:border-[#079B62]'
-                            }`}
-                          >
-                            {saved ? (isSo ? 'Waa La Kaydiyay' : 'Saved Offline') : isSo ? 'Kaydi' : 'Save'}
-                          </button>
-                        </div>
-                      );
-                    })}
+                    {books.length === 0 ? (
+                      <div className="py-3 space-y-2">
+                        <p className="text-xs text-[#475569] dark:text-slate-400">
+                          {isSo
+                            ? 'Weli buug laguma darin maktabadda. Ka soo geli PDF ama buug qaybta Buugaagta.'
+                            : 'No books added yet. Upload a PDF or create a study book in Health Books.'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => onNavigateTab('reader')}
+                          className="px-3 py-1.5 rounded-[7px] bg-[#079B62] hover:bg-[#058152] text-white text-[11px] font-bold"
+                        >
+                          {isSo ? 'Fur Buugaagta' : 'Open Health Books'}
+                        </button>
+                      </div>
+                    ) : (
+                      books.map((book) => {
+                        const saved = profile.downloadedModules.includes(book.id);
+                        return (
+                          <div key={book.id} className="py-2 flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-[#10234B] dark:text-white truncate">
+                              {book.title}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => onToggleDownloadBook(book.id)}
+                              className={`px-2.5 py-1 rounded-[7px] text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                                saved
+                                  ? 'bg-[#ECFDF5] dark:bg-emerald-950/60 text-[#079B62] dark:text-emerald-300 border border-[#079B62]/40'
+                                  : 'border border-[#E2E8F0] dark:border-[#1E2E4D] text-[#10234B] dark:text-slate-200 hover:border-[#079B62]'
+                              }`}
+                            >
+                              {saved ? (isSo ? 'Waa La Kaydiyay' : 'Saved Offline') : isSo ? 'Kaydi' : 'Save'}
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
                   </div>
                 </div>
 

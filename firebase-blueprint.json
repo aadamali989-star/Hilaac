@@ -15,6 +15,7 @@
         "participationScore": { "type": "integer" },
         "downloadedModules": { "type": "array", "description": "Up to 20 module IDs cached for offline use." },
         "favoriteBooks": { "type": "array", "description": "Up to 50 favorite health book IDs." },
+        "suspended": { "type": "boolean", "description": "Admin-controlled suspension flag blocking app access." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -202,12 +203,51 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userUid", "displayName", "email", "role", "source", "read", "createdAt"]
+    },
+    "AppPlatformConfig": {
+      "title": "AppPlatformConfig",
+      "description": "Global platform configuration, feature flags, maintenance mode, and broadcast banner controlled exclusively by the administrator.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "globalBannerText": { "type": "string", "maxLength": 300 },
+        "globalBannerType": { "type": "string", "enum": ["info", "warning", "success"] },
+        "maintenanceMode": { "type": "boolean" },
+        "allowNewRegistrations": { "type": "boolean" },
+        "enableAiTutor": { "type": "boolean" },
+        "enableCommunity": { "type": "boolean" },
+        "enableFlashcards": { "type": "boolean" },
+        "enableBookUploads": { "type": "boolean" },
+        "defaultLanguage": { "type": "string", "enum": ["en", "so"] },
+        "updatedByUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "appName",
+        "globalBannerText",
+        "globalBannerType",
+        "maintenanceMode",
+        "allowNewRegistrations",
+        "enableAiTutor",
+        "enableCommunity",
+        "enableFlashcards",
+        "enableBookUploads",
+        "defaultLanguage",
+        "updatedByUid",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppPlatformConfig" },
+      "description": "Global platform controls and feature switches managed solely by the admin"
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private user profile and role settings"
+      "description": "Private user profile, suspension status, and role settings"
     },
     "/users/{userId}/tasks/{taskId}": {
       "schema": { "$ref": "#/entities/TaskItem" },
