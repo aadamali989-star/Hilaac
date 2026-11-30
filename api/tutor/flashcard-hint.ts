@@ -1,4 +1,9 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+
+function getSanitizedGeminiApiKey(): string {
+  const raw = process.env.GEMINI_API_KEY || '';
+  return raw.trim().replace(/^["']|["']$/g, '').trim();
+}
 
 interface ApiRequest {
   method?: string;
@@ -11,11 +16,18 @@ interface ApiResponse {
 }
 
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = getSanitizedGeminiApiKey();
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not configured in Vercel Environment Variables.');
   }
-  return new GoogleGenAI({ apiKey });
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -24,7 +36,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return;
   }
 
-  if (!process.env.GEMINI_API_KEY) {
+  if (!getSanitizedGeminiApiKey()) {
     res.status(503).json({
       error: 'GEMINI_API_KEY is not configured in Vercel Environment Variables.',
       code: 'AI_NOT_CONFIGURED',
@@ -53,7 +65,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       typeof body.subject === 'string' ? body.subject.trim().slice(0, 80) : 'Medical Sciences';
 
     const ai = getGeminiClient();
-    const modelsToTry = [process.env.GEMINI_MODEL || 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    const modelsToTry = Array.from(
+      new Set([process.env.GEMINI_MODEL || 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'])
+    );
     let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
     let lastModelError: unknown = null;
 
@@ -65,6 +79,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           config: {
             systemInstruction:
               'You provide concise medical memory hooks and active recall hints under 60 words.',
+            ...(model.startsWith('gemini-4')
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
           },
         });
         break;
@@ -84,6 +101,6 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to generate flashcard hint.';
-    res.status(500).json({ error: msg });
+    res.status(502).json({ error: msg, code: 'AI_UPSTREAM_ERROR' });
   }
 }

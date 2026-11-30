@@ -436,8 +436,12 @@ export const CommunityAndTutorView: React.FC<CommunityAndTutorViewProps> = ({
     let cancelled = false;
     setAiStatus('checking');
     fetch('/api/health')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { aiConfigured?: boolean } | null) => {
+      .then(async (res) => {
+        const contentType = res.headers.get('content-type') || '';
+        if (!res.ok || !contentType.includes('application/json')) return null;
+        return (await res.json()) as { aiConfigured?: boolean } | null;
+      })
+      .then((data) => {
         if (cancelled) return;
         if (data && data.aiConfigured === false) {
           setAiStatus('unconfigured');
@@ -557,7 +561,15 @@ export const CommunityAndTutorView: React.FC<CommunityAndTutorViewProps> = ({
           history: nextMessages.slice(-10).map((m) => ({ sender: m.sender, text: m.text })),
         }),
       });
+      const contentType = resp.headers.get('content-type') || '';
       const rawText = await resp.text();
+      if (!contentType.includes('application/json') && rawText.trim().startsWith('<')) {
+        throw new Error(
+          isSo
+            ? 'Adeegga server-ka AI (/api/tutor/chat) lagama helin host-kan. Haddii aad Netlify u soo rartay folder-ka dist oo keliya (drag & drop), Functions lama daabicin—ku daabac Git ama Netlify CLI.'
+            : 'The backend AI endpoint (/api/tutor/chat) was not deployed on this static host. If you uploaded only the dist folder via drag-and-drop, Netlify Functions are missing—deploy via Git or Netlify CLI.'
+        );
+      }
       let data: { reply?: string; error?: string; code?: string } = {};
       try {
         data = JSON.parse(rawText) as { reply?: string; error?: string; code?: string };
@@ -565,7 +577,7 @@ export const CommunityAndTutorView: React.FC<CommunityAndTutorViewProps> = ({
         data = {};
       }
       if (!resp.ok || !data.reply) {
-        if (resp.status === 503 || data.code === 'AI_NOT_CONFIGURED' || data.error?.includes('GEMINI_API_KEY')) {
+        if (data.code === 'AI_NOT_CONFIGURED' || data.error?.includes('GEMINI_API_KEY')) {
           setAiStatus('unconfigured');
           throw new Error(
             isSo
@@ -573,11 +585,18 @@ export const CommunityAndTutorView: React.FC<CommunityAndTutorViewProps> = ({
               : 'AI Teacher is not configured yet: Add GEMINI_API_KEY in your Server, Netlify, or Vercel Environment Variables and redeploy.'
           );
         }
+        if (data.code === 'AI_KEY_INVALID') {
+          throw new Error(
+            isSo
+              ? 'Furaha GEMINI_API_KEY waa khaldan yahay ama wuu xaddidan yahay. Hubi inaan calaamado xigasho (") ama meel bannaan ku jirin kadibna dib u daabac.'
+              : 'Your GEMINI_API_KEY appears invalid or restricted. Check that it has no extra quotes or spaces and redeploy.'
+          );
+        }
         throw new Error(
           data.error ||
             (isSo
-              ? 'Macallinka AI ma dhammaystiri karin codsigan.'
-              : 'AI Teacher could not complete this request.')
+              ? 'Macallinka AI ma dhammaystiri karin codsigan. Fadlan mar kale isku day.'
+              : 'AI Teacher could not complete this request. Please try again.')
         );
       }
       setAiStatus('ready');

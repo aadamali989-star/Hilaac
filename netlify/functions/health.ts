@@ -3,6 +3,7 @@ interface NetlifyEvent {
 }
 
 export async function handler(_event: NetlifyEvent) {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim().replace(/^["']|["']$/g, '').trim();
   return {
     statusCode: 200,
     headers: { 'Content-Type': 'application/json' },
@@ -10,7 +11,7 @@ export async function handler(_event: NetlifyEvent) {
       ok: true,
       service: 'hilaac-health-study-suite',
       platform: 'netlify',
-      aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      aiConfigured: Boolean(apiKey),
     }),
   };
 }

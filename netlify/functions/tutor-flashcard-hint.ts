@@ -1,4 +1,9 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+
+function getSanitizedGeminiApiKey(): string {
+  const raw = process.env.GEMINI_API_KEY || '';
+  return raw.trim().replace(/^["']|["']$/g, '').trim();
+}
 
 interface NetlifyEvent {
   httpMethod?: string;
@@ -15,11 +20,18 @@ function jsonResponse(statusCode: number, payload: unknown) {
 }
 
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = getSanitizedGeminiApiKey();
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not configured in Netlify Environment Variables.');
   }
-  return new GoogleGenAI({ apiKey });
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
 }
 
 export async function handler(event: NetlifyEvent) {
@@ -27,7 +39,7 @@ export async function handler(event: NetlifyEvent) {
     return jsonResponse(405, { error: 'Method not allowed.' });
   }
 
-  if (!process.env.GEMINI_API_KEY) {
+  if (!getSanitizedGeminiApiKey()) {
     return jsonResponse(503, {
       error: 'GEMINI_API_KEY is not configured in Netlify Environment Variables.',
       code: 'AI_NOT_CONFIGURED',
@@ -59,7 +71,9 @@ export async function handler(event: NetlifyEvent) {
       typeof body.subject === 'string' ? body.subject.trim().slice(0, 80) : 'Medical Sciences';
 
     const ai = getGeminiClient();
-    const modelsToTry = [process.env.GEMINI_MODEL || 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    const modelsToTry = Array.from(
+      new Set([process.env.GEMINI_MODEL || 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'])
+    );
     let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
     let lastModelError: unknown = null;
 
@@ -71,6 +85,9 @@ export async function handler(event: NetlifyEvent) {
           config: {
             systemInstruction:
               'You provide concise medical memory hooks and active recall hints under 60 words.',
+            ...(model.startsWith('gemini-4')
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
           },
         });
         break;
@@ -90,6 +107,6 @@ export async function handler(event: NetlifyEvent) {
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to generate flashcard hint.';
-    return jsonResponse(500, { error: msg });
+    return jsonResponse(502, { error: msg, code: 'AI_UPSTREAM_ERROR' });
   }
 }

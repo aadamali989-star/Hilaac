@@ -3,7 +3,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -11,8 +11,13 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 
+function getSanitizedGeminiApiKey(): string {
+  const raw = process.env.GEMINI_API_KEY || '';
+  return raw.trim().replace(/^["']|["']$/g, '').trim();
+}
+
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = getSanitizedGeminiApiKey();
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not configured in the server environment.');
   }
@@ -34,12 +39,12 @@ async function startServer() {
     res.json({
       ok: true,
       service: 'hilaac-health-study-suite',
-      aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      aiConfigured: Boolean(getSanitizedGeminiApiKey()),
     });
   });
 
   app.post('/api/tutor/chat', async (req, res) => {
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = getSanitizedGeminiApiKey();
     if (!apiKey) {
       res.status(503).json({
         error: 'GEMINI_API_KEY is not configured in the server environment.',
@@ -137,7 +142,9 @@ async function startServer() {
       promptSections.push(`Learner request:\n${message}`);
       const fullPrompt = promptSections.join('\n\n');
 
-      const modelsToTry = [process.env.GEMINI_MODEL || 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      const modelsToTry = Array.from(
+        new Set([process.env.GEMINI_MODEL || 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'])
+      );
       let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
       let lastModelError: unknown = null;
 
@@ -148,6 +155,9 @@ async function startServer() {
             contents: fullPrompt,
             config: {
               systemInstruction,
+              ...(model.startsWith('gemini-4')
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : {}),
             },
           });
           break;
@@ -164,7 +174,10 @@ async function startServer() {
 
       const reply = response.text?.trim();
       if (!reply) {
-        res.status(502).json({ error: 'The AI tutor returned an empty response. Please try again.' });
+        res.status(502).json({
+          error: 'The AI tutor returned an empty response. Please try again.',
+          code: 'AI_UPSTREAM_ERROR',
+        });
         return;
       }
 
@@ -172,12 +185,19 @@ async function startServer() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to reach AI tutor service.';
       console.error('AI Tutor error:', msg);
-      res.status(500).json({ error: msg });
+      const isInvalidKey =
+        msg.includes('API_KEY_INVALID') ||
+        msg.includes('API key not valid') ||
+        msg.includes('PERMISSION_DENIED');
+      res.status(isInvalidKey ? 401 : 502).json({
+        error: msg,
+        code: isInvalidKey ? 'AI_KEY_INVALID' : 'AI_UPSTREAM_ERROR',
+      });
     }
   });
 
   app.post('/api/tutor/flashcard-hint', async (req, res) => {
-    if (!process.env.GEMINI_API_KEY) {
+    if (!getSanitizedGeminiApiKey()) {
       res.status(503).json({
         error: 'GEMINI_API_KEY is not configured in the server environment.',
         code: 'AI_NOT_CONFIGURED',
@@ -196,7 +216,9 @@ async function startServer() {
       const subject = typeof body.subject === 'string' ? body.subject.trim().slice(0, 80) : 'Medical Sciences';
 
       const ai = getGeminiClient();
-      const modelsToTry = [process.env.GEMINI_MODEL || 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+      const modelsToTry = Array.from(
+        new Set([process.env.GEMINI_MODEL || 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'])
+      );
       let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
       let lastModelError: unknown = null;
 
@@ -207,6 +229,9 @@ async function startServer() {
             contents: `Subject: ${subject}\nCard front: ${front}\nCard answer: ${back}\nProvide a short 1-2 sentence memorable clinical mnemonic or memory hook without repeating the full answer verbatim.`,
             config: {
               systemInstruction: 'You provide concise medical memory hooks and active recall hints under 60 words.',
+              ...(model.startsWith('gemini-4')
+                ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                : {}),
             },
           });
           break;
@@ -224,7 +249,7 @@ async function startServer() {
       res.json({ hint: response.text?.trim() || 'Focus on the primary receptor or pathway involved.' });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to generate flashcard hint.';
-      res.status(500).json({ error: msg });
+      res.status(502).json({ error: msg, code: 'AI_UPSTREAM_ERROR' });
     }
   });
 

@@ -1,4 +1,9 @@
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+
+function getSanitizedGeminiApiKey(): string {
+  const raw = process.env.GEMINI_API_KEY || '';
+  return raw.trim().replace(/^["']|["']$/g, '').trim();
+}
 
 interface ApiRequest {
   method?: string;
@@ -31,7 +36,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     return;
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = getSanitizedGeminiApiKey();
   if (!apiKey) {
     res.status(503).json({
       error: 'GEMINI_API_KEY is not configured in Vercel Environment Variables.',
@@ -99,7 +104,14 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       .map((h) => `${h.sender === 'user' ? 'Learner' : 'Tutor'}: ${h.text.slice(0, 1000)}`)
       .join('\n');
 
-    const ai = new GoogleGenAI({ apiKey });
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
     const languageCue =
       language === 'so'
         ? 'Respond primarily in natural, clear Somali (keeping essential Latin/medical scientific terms where helpful).'
@@ -128,7 +140,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
     promptSections.push(`Learner request:\n${message}`);
     const fullPrompt = promptSections.join('\n\n');
 
-    const modelsToTry = [process.env.GEMINI_MODEL || 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'];
+    const modelsToTry = Array.from(
+      new Set([process.env.GEMINI_MODEL || 'gemini-4-hydrogen', 'gemini-3.1-flash-lite'])
+    );
     let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
     let lastModelError: unknown = null;
 
@@ -139,6 +153,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           contents: fullPrompt,
           config: {
             systemInstruction,
+            ...(model.startsWith('gemini-4')
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
           },
         });
         break;
@@ -155,13 +172,23 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
     const reply = response.text?.trim();
     if (!reply) {
-      res.status(502).json({ error: 'The AI tutor returned an empty response. Please try again.' });
+      res.status(502).json({
+        error: 'The AI tutor returned an empty response. Please try again.',
+        code: 'AI_UPSTREAM_ERROR',
+      });
       return;
     }
 
     res.status(200).json({ reply });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Unable to reach AI tutor service.';
-    res.status(500).json({ error: msg });
+    const isInvalidKey =
+      msg.includes('API_KEY_INVALID') ||
+      msg.includes('API key not valid') ||
+      msg.includes('PERMISSION_DENIED');
+    res.status(isInvalidKey ? 401 : 502).json({
+      error: msg,
+      code: isInvalidKey ? 'AI_KEY_INVALID' : 'AI_UPSTREAM_ERROR',
+    });
   }
 }
