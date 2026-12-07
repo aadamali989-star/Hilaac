@@ -102,3 +102,74 @@
     scroll-behavior: auto !important;
   }
 }
+
+/* Transparent selectable PDF.js TextLayer aligned over canvas */
+.hilaac-pdf-textlayer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  z-index: 2;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.hilaac-pdf-textlayer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.hilaac-pdf-textlayer span::selection,
+.hilaac-pdf-textlayer ::selection {
+  background: rgba(7, 155, 98, 0.34);
+  color: transparent;
+}
+
+.hilaac-pdf-textlayer .hilaac-pdf-match {
+  background-color: rgba(245, 158, 11, 0.42);
+  border-radius: 2px;
+}
+
+/* Professional dark PDF reader range scrubber */
+.hilaac-pdf-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  outline: none;
+  cursor: pointer;
+}
+
+.hilaac-pdf-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 2px solid #079b62;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+
+.hilaac-pdf-slider::-webkit-slider-thumb:active {
+  transform: scale(1.2);
+}
+
+.hilaac-pdf-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #ffffff;
+  border: 2px solid #079b62;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+}
+

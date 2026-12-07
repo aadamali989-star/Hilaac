@@ -36,7 +36,7 @@ import type {
   UserProfile,
 } from '../types';
 import { parseDeviceBookFile, readDeviceCoverImage } from '../utils/deviceBooks';
-import { InAppPdfViewer } from './InAppPdfViewer';
+import { FullScreenPdfReader, InAppPdfViewer } from './InAppPdfViewer';
 import { EmptyStateBox, LiveElapsedClock, PageHeroHeader, SectionCard } from './UiPrimitives';
 import thumbBooks from '../assets/images/thumb_medical_books_1795767006210.jpg';
 
@@ -279,6 +279,7 @@ interface SavedReadingPositions {
   lastBookId?: string;
   chapterByBook: Record<string, number>;
   pdfPageByBook: Record<string, number>;
+  pdfTotalPagesByBook?: Record<string, number>;
 }
 
 function loadReadingPositions(uid: string): SavedReadingPositions {
@@ -290,12 +291,16 @@ function loadReadingPositions(uid: string): SavedReadingPositions {
         lastBookId: typeof parsed.lastBookId === 'string' ? parsed.lastBookId : undefined,
         chapterByBook: parsed.chapterByBook && typeof parsed.chapterByBook === 'object' ? parsed.chapterByBook : {},
         pdfPageByBook: parsed.pdfPageByBook && typeof parsed.pdfPageByBook === 'object' ? parsed.pdfPageByBook : {},
+        pdfTotalPagesByBook:
+          parsed.pdfTotalPagesByBook && typeof parsed.pdfTotalPagesByBook === 'object'
+            ? parsed.pdfTotalPagesByBook
+            : {},
       };
     }
   } catch {
     // ignore storage errors
   }
-  return { chapterByBook: {}, pdfPageByBook: {} };
+  return { chapterByBook: {}, pdfPageByBook: {}, pdfTotalPagesByBook: {} };
 }
 
 export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
@@ -335,6 +340,7 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
   });
   const [readerPositions, setReaderPositions] = useState<SavedReadingPositions>(initialPositions);
   const [pdfProgress, setPdfProgress] = useState<{ page: number; total: number } | null>(null);
+  const [fullScreenPdfBookId, setFullScreenPdfBookId] = useState<string | null>(null);
   const [readerLayout, setReaderLayout] = useState<ReaderLayoutMode>('normal');
   const [filterCategory, setFilterCategory] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState('');
@@ -530,6 +536,7 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
         lastBookId: activeBook.id,
         chapterByBook: { ...prev.chapterByBook, [activeBook.id]: selectedChapterIndex },
         pdfPageByBook: prev.pdfPageByBook,
+        pdfTotalPagesByBook: prev.pdfTotalPagesByBook,
       };
       try {
         localStorage.setItem(`hilaac_reader_pos_v1_${profile.uid}`, JSON.stringify(next));
@@ -541,7 +548,7 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
   }, [activeBook?.id, selectedChapterIndex, profile.uid]);
 
   useEffect(() => {
-    if (!activeBook) return;
+    if (!activeBook || fullScreenPdfBookId) return;
     const handleKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (
@@ -560,9 +567,9 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [activeBook?.id, activeBook?.chapters.length, selectedChapterIndex, readerLayout]);
+  }, [activeBook?.id, activeBook?.chapters.length, selectedChapterIndex, readerLayout, fullScreenPdfBookId]);
 
-  function openBookInReader(bookId: string) {
+  function openBookInReader(bookId: string, forceFullScreenPdf = false) {
     const savedChapter = readerPositions.chapterByBook[bookId] ?? 0;
     const targetBook = books.find((b) => b.id === bookId);
     const safeChapter = targetBook
@@ -570,9 +577,18 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
       : 0;
     setSelectedBookId(bookId);
     setSelectedChapterIndex(safeChapter);
-    setPdfProgress(null);
+    const savedPage = readerPositions.pdfPageByBook[bookId];
+    const savedTotal = readerPositions.pdfTotalPagesByBook?.[bookId];
+    setPdfProgress(savedPage && savedTotal ? { page: savedPage, total: savedTotal } : null);
     setPreviewBookId(null);
     setRecentBookIds((prev) => [bookId, ...prev.filter((id) => id !== bookId)].slice(0, 4));
+
+    const isPdfBook = forceFullScreenPdf || Boolean(targetBook && (targetBook.hasLocalPdf || targetBook.pdfUrl));
+    if (isPdfBook) {
+      setFullScreenPdfBookId(bookId);
+      return;
+    }
+
     setTimeout(() => {
       readerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }, 50);
@@ -775,7 +791,7 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
     setDevLinkUrl('');
 
     if (newBookId) {
-      openBookInReader(newBookId);
+      openBookInReader(newBookId, Boolean(finalPdfUrl || finalPdfBytes));
     }
     setFeedback(
       isSo
@@ -1065,6 +1081,11 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
                       </p>
                       <div className="mt-1 text-[11px] text-[#475569] dark:text-slate-400">
                         {book.edition} · {book.readMinutes}m {cached ? '· Offline' : ''}
+                        {(book.hasLocalPdf || book.pdfUrl) &&
+                        readerPositions.pdfPageByBook[book.id] &&
+                        readerPositions.pdfTotalPagesByBook?.[book.id]
+                          ? ` · ${isSo ? 'Bogga' : 'p.'} ${readerPositions.pdfPageByBook[book.id]}/${readerPositions.pdfTotalPagesByBook[book.id]}`
+                          : ''}
                       </div>
                     </div>
 
@@ -1395,24 +1416,8 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
                   paperTheme={readerTheme}
                   language={language}
                   initialPage={readerPositions.pdfPageByBook[activeBook.id] ?? 1}
-                  isFullscreen={isFullscreen}
-                  onPageChange={(page, total) => {
-                    setPdfProgress({ page, total });
-                    setReaderPositions((prev) => {
-                      const next: SavedReadingPositions = {
-                        lastBookId: activeBook.id,
-                        chapterByBook: prev.chapterByBook,
-                        pdfPageByBook: { ...prev.pdfPageByBook, [activeBook.id]: page },
-                      };
-                      try {
-                        localStorage.setItem(`hilaac_reader_pos_v1_${profile.uid}`, JSON.stringify(next));
-                      } catch {
-                        // ignore
-                      }
-                      return next;
-                    });
-                  }}
-                  onSendTextToHighlight={(txt) => setHighlightText(txt)}
+                  totalPages={readerPositions.pdfTotalPagesByBook?.[activeBook.id]}
+                  onOpenFullScreen={() => setFullScreenPdfBookId(activeBook.id)}
                 />
               )}
 
@@ -2080,6 +2085,41 @@ export const ReaderAndBooksView: React.FC<ReaderAndBooksViewProps> = ({
           </div>
         </div>
       )}
+      {/* Dedicated Full-Screen PDF Book Reader */}
+      {(() => {
+        const fsBook = fullScreenPdfBookId ? books.find((b) => b.id === fullScreenPdfBookId) : null;
+        if (!fsBook || (!fsBook.hasLocalPdf && !fsBook.pdfUrl)) return null;
+        return (
+          <FullScreenPdfReader
+            book={fsBook}
+            userId={profile.uid}
+            language={language}
+            initialPage={readerPositions.pdfPageByBook[fsBook.id] ?? 1}
+            initialPaperTone="white"
+            annotations={annotations}
+            onClose={() => setFullScreenPdfBookId(null)}
+            onSaveAnnotation={onSaveAnnotation}
+            onDeleteAnnotation={onDeleteAnnotation}
+            onPageChange={(page, total) => {
+              setPdfProgress({ page, total });
+              setReaderPositions((prev) => {
+                const next: SavedReadingPositions = {
+                  lastBookId: fsBook.id,
+                  chapterByBook: prev.chapterByBook,
+                  pdfPageByBook: { ...prev.pdfPageByBook, [fsBook.id]: page },
+                  pdfTotalPagesByBook: { ...(prev.pdfTotalPagesByBook ?? {}), [fsBook.id]: total },
+                };
+                try {
+                  localStorage.setItem(`hilaac_reader_pos_v1_${profile.uid}`, JSON.stringify(next));
+                } catch {
+                  // ignore storage errors
+                }
+                return next;
+              });
+            }}
+          />
+        );
+      })()}
     </div>
   );
 };
